@@ -3,7 +3,7 @@
 
 /*
  * Bare-metal helpers shared by the loader stages: polled serial output,
- * the watchdog, and the Lexra cache control register.
+ * the watchdog, the Ethernet MAC, and the Lexra cache control register.
  */
 
 #define UART_BASE	0xB8002100u
@@ -18,66 +18,15 @@
 
 /* On-chip Ethernet MAC (offsets from the vendor boot loader). */
 #define NIC_BASE	0xB8018000u
-#define NIC_IDR0	(*(volatile unsigned int *)(NIC_BASE + 0x00))
-#define NIC_IDR1	(*(volatile unsigned int *)(NIC_BASE + 0x04))
-#define NIC_CR		(*(volatile unsigned char *)(NIC_BASE + 0x3B))
-#define NIC_IMR		(*(volatile unsigned short *)(NIC_BASE + 0x3C))
-#define NIC_IOCMD	(*(volatile unsigned int *)(NIC_BASE + 0x1434))
-#define NIC_CR_RESET	0x01
-
 #define NIC_R8(o)	(*(volatile unsigned char *)(NIC_BASE + (o)))
 #define NIC_R16(o)	(*(volatile unsigned short *)(NIC_BASE + (o)))
 #define NIC_R32(o)	(*(volatile unsigned int *)(NIC_BASE + (o)))
-
-/* Print the MAC's registers, to compare Linux's working setup with ours. */
-static void __attribute__((unused))
-nic_dump(const char *what)
-{
-	puts_("h108boot nic ");
-	puts_(what);
-	puts_(": CR=");		puthex(NIC_R8(0x3b));
-	puts_(" MSR=");		puthex(NIC_R8(0x58));
-	puts_(" IMR=");		puthex(NIC_R16(0x3c));
-	puts_(" ISR=");		puthex(NIC_R16(0x3e));
-	puts_("\n  IOCMD=");	puthex(NIC_R32(0x1434));
-	puts_(" RCR=");		puthex(NIC_R32(0x44));
-	puts_(" TCR=");		puthex(NIC_R32(0x40));
-	puts_("\n  TXFDP=");	puthex(NIC_R32(0x1300));
-	puts_(" TXCDO=");	puthex(NIC_R16(0x1304));
-	puts_(" RXFDP=");	puthex(NIC_R32(0x13f0));
-	puts_(" RXCDO=");	puthex(NIC_R16(0x13f4));
-	puts_("\n  RXRING=");	puthex(NIC_R8(0x13f6));
-	puts_(" RXCPU=");	puthex(NIC_R8(0x1430));
-	puts_(" IDR0=");	puthex(NIC_R32(0x00));
-	puts_(" IDR1=");	puthex(NIC_R32(0x04));
-	puts_("\n  MIIAR=");	puthex(NIC_R32(0x5c));
-	puts_(" LEDCR=");	puthex(NIC_R32(0x70));
-	puts_("\n");
-}
-
-/*
- * Stop the Ethernet MAC.  Linux leaves its receive DMA running when it is
- * taken over: its descriptors are still handed to the NIC, so every frame
- * that arrives (ARP, DHCP and other broadcasts are constant on a LAN) would
- * be written into what is about to become the new kernel's memory.
- */
-static inline void
-nic_stop(void)
-{
-	/* The station address Linux programmed; the reset clears it. */
-	unsigned int id0 = NIC_IDR0, id1 = NIC_IDR1;
-	unsigned long n;
-
-	NIC_IMR = 0;
-	NIC_IOCMD = 0;			/* receiver and transmitter off */
-	NIC_CR = NIC_CR_RESET;
-	for (n = 0; n < 1000000ul && (NIC_CR & NIC_CR_RESET) != 0; n++)
-		continue;
-
-	/* Hand it on to the next kernel, which reads it from here. */
-	NIC_IDR0 = id0;
-	NIC_IDR1 = id1;
-}
+#define NIC_IDR0	NIC_R32(0x00)
+#define NIC_IDR1	NIC_R32(0x04)
+#define NIC_CR		NIC_R8(0x3B)
+#define NIC_IMR		NIC_R16(0x3C)
+#define NIC_IOCMD	NIC_R32(0x1434)
+#define NIC_CR_RESET	0x01
 
 static inline void
 putc_(int c)
@@ -111,6 +60,56 @@ uart_drain(void)
 {
 	while ((UART_LSR & LSR_TEMT) == 0)
 		continue;
+}
+
+/* Print the MAC's registers, to compare Linux's working setup with ours. */
+static void __attribute__((unused))
+nic_dump(const char *what)
+{
+	puts_("h108boot nic ");
+	puts_(what);
+	puts_(": CR=");		puthex(NIC_R8(0x3b));
+	puts_(" MSR=");		puthex(NIC_R8(0x58));
+	puts_(" IMR=");		puthex(NIC_R16(0x3c));
+	puts_(" ISR=");		puthex(NIC_R16(0x3e));
+	puts_("\n  IOCMD=");	puthex(NIC_R32(0x1434));
+	puts_(" RCR=");		puthex(NIC_R32(0x44));
+	puts_(" TCR=");		puthex(NIC_R32(0x40));
+	puts_("\n  TXFDP=");	puthex(NIC_R32(0x1300));
+	puts_(" TXCDO=");	puthex(NIC_R16(0x1304));
+	puts_(" RXFDP=");	puthex(NIC_R32(0x13f0));
+	puts_(" RXCDO=");	puthex(NIC_R16(0x13f4));
+	puts_("\n  RXRING=");	puthex(NIC_R8(0x13f6));
+	puts_(" RXCPU=");	puthex(NIC_R8(0x1430));
+	puts_(" IDR0=");	puthex(NIC_R32(0x00));
+	puts_(" IDR1=");	puthex(NIC_R32(0x04));
+	puts_("\n  MIIAR=");	puthex(NIC_R32(0x5c));
+	puts_(" LEDCR=");	puthex(NIC_R32(0x70));
+	puts_("\n");
+}
+
+/*
+ * Stop the Ethernet MAC.  Linux leaves its receive DMA running when it is
+ * taken over: its descriptors are still handed to the NIC, so every frame
+ * that arrives (ARP, DHCP and other broadcasts are constant on a LAN) would
+ * be written into what is about to become the new kernel's memory.
+ */
+static inline void __attribute__((unused))
+nic_stop(void)
+{
+	/* The station address Linux programmed; the reset clears it. */
+	unsigned int id0 = NIC_IDR0, id1 = NIC_IDR1;
+	unsigned long n;
+
+	NIC_IMR = 0;
+	NIC_IOCMD = 0;			/* receiver and transmitter off */
+	NIC_CR = NIC_CR_RESET;
+	for (n = 0; n < 1000000ul && (NIC_CR & NIC_CR_RESET) != 0; n++)
+		continue;
+
+	/* Hand it on to the next kernel, which reads it from here. */
+	NIC_IDR0 = id0;
+	NIC_IDR1 = id1;
 }
 
 /* Lexra cache control: an operation starts when its bit goes 0 -> 1. */
