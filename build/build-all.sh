@@ -60,9 +60,14 @@ if [ "$FULL" != "1" ]; then
   exit 0
 fi
 
-echo ">>> [full] userland distribution with Lexra flags"
+echo ">>> [full] userland distribution with Lexra flags (soft-float)"
+# MKSOFTFLOAT=yes: the Lexra has no FPU, and its COP1 arithmetic does not
+# reach the kernel's FP emulator (results come back untouched). Soft-float
+# userland never emits COP1 instructions; libgcc does the math in integer
+# code, which is also faster than trap-and-emulate.
 ./build.sh -U -u -j"$JOBS" -m evbmips-eb -O "$OBJ" -T "$TOOLS" \
     -V CPUFLAGS="-mlexra -D__LEXRA__" \
+    -V MKSOFTFLOAT=yes \
     -V MKCXX=no -V MKMAN=no -V MKDOC=no -V MKINFO=no -V MKHTML=no -V MKNLS=no \
     -V MKKERBEROS=no -V MKLDAP=no -V MKPAM=no -V MKYP=no -V MKLLVM=no \
     -V MKX11=no -V MKGDB=no -V MKGCCCMDS=no -V MKBINUTILS=no -V MKRUMP=no \

@@ -54,9 +54,16 @@ It is worth checking that no forbidden instruction slipped in:
 The whole base system has to be built with the Lexra flags, because libc
 contains assembly that would otherwise use the missing instructions:
 
+Build userland **soft-float**. The board has no FPU, and on the Lexra core
+hard-float COP1 arithmetic does not reach the kernel's FP emulator (see
+[fp-bug-investigation.md](fp-bug-investigation.md)); with soft-float the
+compiler never emits COP1 instructions and libgcc does the math in integer
+code.
+
 ```sh
 ./build.sh -U -u -j8 -m evbmips-eb -O ../obj -T ../tools \
     -V CPUFLAGS="-mlexra -D__LEXRA__" \
+    -V MKSOFTFLOAT=yes \
     -V MKCXX=no -V MKMAN=no -V MKDOC=no -V MKINFO=no -V MKHTML=no -V MKNLS=no \
     -V MKKERBEROS=no -V MKLDAP=no -V MKPAM=no -V MKYP=no -V MKLLVM=no \
     -V MKX11=no -V MKGDB=no -V MKGCCCMDS=no -V MKBINUTILS=no -V MKRUMP=no \
