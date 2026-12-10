@@ -34,8 +34,15 @@ IEEE-754 results and `vm.loadavg` prints `0.00 0.00 0.00`. See
 **Nothing is persistent.** There is no flash driver. The root file system
 lives in RAM and the system is loaded from the stock Linux on every boot.
 
-**No network.** There is no Ethernet driver, so NetBSD on this board talks
-to the outside only through the serial port.
+**Network: first version.** The LAN ports work through `rtsw(4)`, a driver
+for the CPU interface of the integrated switch core at 0xB8010000 (the
+SoC's Fast Ethernet MAC at 0xB8018000 is not clocked on this board). Ping
+works both ways with no loss. Limits of this first version: it polls from
+a callout instead of taking interrupts, copies every frame, uses a fixed
+locally administered MAC address (02:00:86:72:00:01), relies on the switch
+configuration the stock firmware left, and still prints bring-up
+diagnostics on the console. Configure it by hand:
+`ifconfig rtsw0 inet 192.168.1.250 netmask 255.255.255.0 up`.
 
 **Cache operations are coarse.** Every cache request flushes the whole
 cache. Correct, but slow.
@@ -54,7 +61,8 @@ flags but was **not** checked program by program.
 
 ## What would come next
 
-1. An Ethernet driver for the on-chip MAC.
+1. Network: remove the diagnostics, take interrupts (IRQ 15), read the
+   station address, then SSH.
 2. A driver for the SPI flash, for a persistent root and a real install.
 3. Finding the cause of the `init` fault and of the floating point results.
 4. A time counter based on the second on-chip timer.
