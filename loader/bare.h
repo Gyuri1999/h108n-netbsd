@@ -18,6 +18,8 @@
 
 /* On-chip Ethernet MAC (offsets from the vendor boot loader). */
 #define NIC_BASE	0xB8018000u
+#define NIC_IDR0	(*(volatile unsigned int *)(NIC_BASE + 0x00))
+#define NIC_IDR1	(*(volatile unsigned int *)(NIC_BASE + 0x04))
 #define NIC_CR		(*(volatile unsigned char *)(NIC_BASE + 0x3B))
 #define NIC_IMR		(*(volatile unsigned short *)(NIC_BASE + 0x3C))
 #define NIC_IOCMD	(*(volatile unsigned int *)(NIC_BASE + 0x1434))
@@ -32,6 +34,8 @@
 static inline void
 nic_stop(void)
 {
+	/* The station address Linux programmed; the reset clears it. */
+	unsigned int id0 = NIC_IDR0, id1 = NIC_IDR1;
 	unsigned long n;
 
 	NIC_IMR = 0;
@@ -39,6 +43,10 @@ nic_stop(void)
 	NIC_CR = NIC_CR_RESET;
 	for (n = 0; n < 1000000ul && (NIC_CR & NIC_CR_RESET) != 0; n++)
 		continue;
+
+	/* Hand it on to the next kernel, which reads it from here. */
+	NIC_IDR0 = id0;
+	NIC_IDR1 = id1;
 }
 
 static inline void
