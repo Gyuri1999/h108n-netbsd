@@ -18,7 +18,10 @@
 #   JOBS      parallelism             (default: CPU count)
 #   FULL      1 = also ramdisk + MD kernel + loader (default 0)
 #   REPO      path to a checkout of h108n-netbsd (needed for the loader)
+#   RAMDISK_FS with FULL=1: reuse this memory-disk image instead of building
+#             userland and the ramdisk (kernel/driver changes only; fast)
 set -eu
+RAMDISK_FS="${RAMDISK_FS:-}"
 
 FORK_URL="${FORK_URL:-https://github.com/Gyuri1999/src.git}"
 BRANCH="${BRANCH:-h108n-lexra}"
@@ -60,6 +63,9 @@ if [ "$FULL" != "1" ]; then
   exit 0
 fi
 
+if [ -n "$RAMDISK_FS" ]; then
+  echo ">>> [full] reusing memory-disk image $RAMDISK_FS (kernel-only rebuild)"
+else
 echo ">>> [full] userland distribution with Lexra flags (soft-float)"
 # MKSOFTFLOAT=yes: the Lexra has no FPU, and its COP1 arithmetic does not
 # reach the kernel's FP emulator (results come back untouched). Soft-float
@@ -73,14 +79,18 @@ echo ">>> [full] userland distribution with Lexra flags (soft-float)"
     -V MKX11=no -V MKGDB=no -V MKGCCCMDS=no -V MKBINUTILS=no -V MKRUMP=no \
     distribution || echo "(checkflist may fail with these MK* off; everything is built — continuing)"
 
-echo ">>> [full] ramdisk + RTL8672_MD kernel"
+echo ">>> [full] ramdisk"
 ( cd etc && "$TOOLS/bin/nbmake-evbmips-eb" obj MAKEDEV )
 ( cd distrib/evbmips/rtl8672ramdisk && "$TOOLS/bin/nbmake-evbmips-eb" obj dependall )
+RAMDISK_FS="$OBJ/distrib/evbmips/rtl8672ramdisk/ramdisk.fs"
+cp "$RAMDISK_FS" "$WORK/ramdisk.fs"	# kept for kernel-only rebuilds
+fi
+
+echo ">>> [full] RTL8672_MD kernel"
 ./build.sh -U -u -j"$JOBS" -m evbmips-eb -O "$OBJ" -T "$TOOLS" kernel=RTL8672_MD
 KM="$OBJ/sys/arch/evbmips/compile/RTL8672_MD"
 cp "$KM/netbsd" "$KM/netbsd.md"
-"$TOOLS/bin/mipseb--netbsd-mdsetimage" -v "$KM/netbsd.md" \
-    "$OBJ/distrib/evbmips/rtl8672ramdisk/ramdisk.fs"
+"$TOOLS/bin/mipseb--netbsd-mdsetimage" -v "$KM/netbsd.md" "$RAMDISK_FS"
 echo ">>> OK: memory-disk kernel at $KM/netbsd.md"
 
 if [ -n "$REPO" ] && [ -d "$REPO/loader" ]; then

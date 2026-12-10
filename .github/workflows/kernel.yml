@@ -1,0 +1,62 @@
+name: kernel
+
+# Fast rebuild for kernel and driver changes: reuses the memory-disk image
+# uploaded by the last successful "full" run instead of rebuilding userland
+# and the ramdisk. Produces the same loader/tftp/h108nb.ko artifact.
+# Run it by hand from the Actions tab (or: gh workflow run kernel.yml).
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  loader:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential git ca-certificates
+
+      - name: Fetch the memory-disk image from the last full build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          id=$(gh run list -R "$GITHUB_REPOSITORY" --workflow=full.yml \
+                 --status=success --limit 1 --json databaseId -q '.[0].databaseId')
+          echo "reusing the ramdisk of full run $id"
+          gh run download "$id" -R "$GITHUB_REPOSITORY" -n ramdisk-fs -D rd
+          ls -la rd
+
+      - name: Resolve fork branch commit (tools cache key)
+        id: fork
+        run: echo "sha=$(git ls-remote https://github.com/Gyuri1999/src.git h108n-lexra | cut -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache cross toolchain
+        uses: actions/cache@v4
+        with:
+          path: nb/tools
+          key: nbtools-${{ runner.os }}-${{ steps.fork.outputs.sha }}
+          restore-keys: nbtools-${{ runner.os }}-
+
+      - name: Kernel and loader (ramdisk reused)
+        env:
+          BRANCH: h108n-lexra
+          WORK: ${{ github.workspace }}/nb
+          FULL: "1"
+          REPO: ${{ github.workspace }}
+          RAMDISK_FS: ${{ github.workspace }}/rd/ramdisk.fs
+        run: sh build/build-all.sh
+
+      - name: Upload loader module
+        uses: actions/upload-artifact@v4
+        with:
+          name: h108nb-ko
+          path: loader/tftp/h108nb.ko
+          if-no-files-found: error

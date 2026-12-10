@@ -47,3 +47,10 @@ jobs:
           name: h108nb-ko
           path: loader/tftp/h108nb.ko
           if-no-files-found: error
+
+      - name: Upload memory-disk image (reused by the kernel workflow)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ramdisk-fs
+          path: nb/ramdisk.fs
+          if-no-files-found: error
