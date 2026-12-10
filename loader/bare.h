@@ -16,6 +16,31 @@
 #define WDTCNR		(*(volatile unsigned int *)0xB800311Cu)
 #define WDT_STOP	0xA5000000u
 
+/* On-chip Ethernet MAC (offsets from the vendor boot loader). */
+#define NIC_BASE	0xB8018000u
+#define NIC_CR		(*(volatile unsigned char *)(NIC_BASE + 0x3B))
+#define NIC_IMR		(*(volatile unsigned short *)(NIC_BASE + 0x3C))
+#define NIC_IOCMD	(*(volatile unsigned int *)(NIC_BASE + 0x1434))
+#define NIC_CR_RESET	0x01
+
+/*
+ * Stop the Ethernet MAC.  Linux leaves its receive DMA running when it is
+ * taken over: its descriptors are still handed to the NIC, so every frame
+ * that arrives (ARP, DHCP and other broadcasts are constant on a LAN) would
+ * be written into what is about to become the new kernel's memory.
+ */
+static inline void
+nic_stop(void)
+{
+	unsigned long n;
+
+	NIC_IMR = 0;
+	NIC_IOCMD = 0;			/* receiver and transmitter off */
+	NIC_CR = NIC_CR_RESET;
+	for (n = 0; n < 1000000ul && (NIC_CR & NIC_CR_RESET) != 0; n++)
+		continue;
+}
+
 static inline void
 putc_(int c)
 {
