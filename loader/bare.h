@@ -89,6 +89,39 @@ nic_dump(const char *what)
 }
 
 /*
+ * Find the MAC Linux is using.  Every register at NIC_BASE reads 0 while
+ * Linux's eth0 is up and taking interrupts, so it must live elsewhere.
+ * Print the first words of each 4 KB page of the on-chip I/O area that has
+ * anything in it (the UART page is skipped: reading it eats input).
+ */
+static void __attribute__((unused))
+nic_scan(void)
+{
+	unsigned long a;
+	volatile unsigned int *w;
+
+	puts_("h108boot scan: SYS 3304=");
+	puthex(*(volatile unsigned int *)0xB8003304u);
+	puts_("\n");
+	for (a = 0xB8000000u; a < 0xB8040000u; a += 0x1000) {
+		if (a == (UART_BASE & ~0xfffu))
+			continue;
+		w = (volatile unsigned int *)a;
+		if ((w[0] | w[1] | w[14] | w[15]) == 0)
+			continue;
+		puthex(a);
+		puts_(": ");	puthex(w[0]);
+		puts_(" ");	puthex(w[1]);
+		puts_(" ");	puthex(w[2]);
+		puts_(" ");	puthex(w[3]);
+		puts_(" | 38: ");	puthex(w[14]);
+		puts_(" ");	puthex(w[15]);
+		puts_("\n");
+	}
+	puts_("h108boot scan: done\n");
+}
+
+/*
  * Stop the Ethernet MAC.  Linux leaves its receive DMA running when it is
  * taken over: its descriptors are still handed to the NIC, so every frame
  * that arrives (ARP, DHCP and other broadcasts are constant on a LAN) would
