@@ -61,17 +61,27 @@ uart_drain(void)
 		continue;
 }
 
-/* Stop the switch's DMA to and from memory, and its interrupts. */
-static inline void __attribute__((unused))
+/*
+ * Stop the switch's DMA to and from memory, as the vendor driver does:
+ * clear only TXCMD and RXCMD.  Every step is reported, so a hang shows
+ * where it happened.
+ */
+static void __attribute__((unused))
 swnic_stop(void)
 {
-	unsigned long n;
+	unsigned int icr;
 
+	puts_("\nh108boot 2a: swnic ICR=");
+	icr = SWNIC_CPUICR;
+	puthex(icr);
+	puts_(" IIMR=");
+	puthex(SWNIC_CPUIIMR);
 	SWNIC_CPUIIMR = 0;
-	SWNIC_CPUICR = 0;	/* TX and RX off; the rings are forgotten */
-	for (n = 0; n < 100000ul; n++)	/* let a frame in flight land */
-		__asm__ volatile("" ::: "memory");
-	SWNIC_CPUIISR = 0xffffffffu;
+	puts_(" -> mask off");
+	SWNIC_CPUICR = icr & ~0xC0000000u;	/* TXCMD | RXCMD */
+	puts_(", dma off, ICR=");
+	puthex(SWNIC_CPUICR);
+	puts_("\n");
 }
 
 /* Lexra cache control: an operation starts when its bit goes 0 -> 1. */
