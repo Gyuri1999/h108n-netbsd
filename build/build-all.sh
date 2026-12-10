@@ -83,6 +83,12 @@ echo ">>> [full] ramdisk"
 ( cd etc && "$TOOLS/bin/nbmake-evbmips-eb" obj MAKEDEV )
 ( cd distrib/evbmips/rtl8672ramdisk && "$TOOLS/bin/nbmake-evbmips-eb" obj dependall )
 RAMDISK_FS="$OBJ/distrib/evbmips/rtl8672ramdisk/ramdisk.fs"
+RB="$OBJ/distrib/evbmips/rtl8672ramdisk/ramdiskbin"
+n=$("$TOOLS/bin/mipseb--netbsd-objdump" -d "$RB" \
+      | grep -c -E "${TAB}(lwl|lwr|swl|swr)${TAB}" || true)
+echo "forbidden instructions in the ramdisk binary: $n"
+[ "$n" = "0" ] || { echo "FAIL: forbidden Lexra instruction in the ramdisk"; exit 1; }
+ls -l "$RB" "$RAMDISK_FS"
 cp "$RAMDISK_FS" "$WORK/ramdisk.fs"	# kept for kernel-only rebuilds
 fi
 
