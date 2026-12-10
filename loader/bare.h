@@ -3,7 +3,7 @@
 
 /*
  * Bare-metal helpers shared by the loader stages: polled serial output,
- * the watchdog, the Ethernet MAC, and the Lexra cache control register.
+ * the watchdog, the switch's DMA, and the Lexra cache control register.
  */
 
 #define UART_BASE	0xB8002100u
@@ -16,17 +16,16 @@
 #define WDTCNR		(*(volatile unsigned int *)0xB800311Cu)
 #define WDT_STOP	0xA5000000u
 
-/* On-chip Ethernet MAC (offsets from the vendor boot loader). */
-#define NIC_BASE	0xB8018000u
-#define NIC_R8(o)	(*(volatile unsigned char *)(NIC_BASE + (o)))
-#define NIC_R16(o)	(*(volatile unsigned short *)(NIC_BASE + (o)))
-#define NIC_R32(o)	(*(volatile unsigned int *)(NIC_BASE + (o)))
-#define NIC_IDR0	NIC_R32(0x00)
-#define NIC_IDR1	NIC_R32(0x04)
-#define NIC_CR		NIC_R8(0x3B)
-#define NIC_IMR		NIC_R16(0x3C)
-#define NIC_IOCMD	NIC_R32(0x1434)
-#define NIC_CR_RESET	0x01
+/*
+ * CPU interface ("swNic") of the switch core that drives the LAN ports.
+ * Linux leaves its DMA running when it is taken over: its descriptors are
+ * still handed to the switch, so every frame that arrives would be written
+ * into what is about to become the new kernel's memory.
+ */
+#define SWNIC_BASE	0xB8010000u
+#define SWNIC_CPUICR	(*(volatile unsigned int *)(SWNIC_BASE + 0x00))
+#define SWNIC_CPUIIMR	(*(volatile unsigned int *)(SWNIC_BASE + 0x28))
+#define SWNIC_CPUIISR	(*(volatile unsigned int *)(SWNIC_BASE + 0x2C))
 
 static inline void
 putc_(int c)
@@ -62,87 +61,17 @@ uart_drain(void)
 		continue;
 }
 
-/* Print the MAC's registers, to compare Linux's working setup with ours. */
-static void __attribute__((unused))
-nic_dump(const char *what)
-{
-	puts_("h108boot nic ");
-	puts_(what);
-	puts_(": CR=");		puthex(NIC_R8(0x3b));
-	puts_(" MSR=");		puthex(NIC_R8(0x58));
-	puts_(" IMR=");		puthex(NIC_R16(0x3c));
-	puts_(" ISR=");		puthex(NIC_R16(0x3e));
-	puts_("\n  IOCMD=");	puthex(NIC_R32(0x1434));
-	puts_(" RCR=");		puthex(NIC_R32(0x44));
-	puts_(" TCR=");		puthex(NIC_R32(0x40));
-	puts_("\n  TXFDP=");	puthex(NIC_R32(0x1300));
-	puts_(" TXCDO=");	puthex(NIC_R16(0x1304));
-	puts_(" RXFDP=");	puthex(NIC_R32(0x13f0));
-	puts_(" RXCDO=");	puthex(NIC_R16(0x13f4));
-	puts_("\n  RXRING=");	puthex(NIC_R8(0x13f6));
-	puts_(" RXCPU=");	puthex(NIC_R8(0x1430));
-	puts_(" IDR0=");	puthex(NIC_R32(0x00));
-	puts_(" IDR1=");	puthex(NIC_R32(0x04));
-	puts_("\n  MIIAR=");	puthex(NIC_R32(0x5c));
-	puts_(" LEDCR=");	puthex(NIC_R32(0x70));
-	puts_("\n");
-}
-
-/*
- * Find the MAC Linux is using.  Every register at NIC_BASE reads 0 while
- * Linux's eth0 is up and taking interrupts, so it must live elsewhere.
- * Print the first words of each 4 KB page of the on-chip I/O area that has
- * anything in it (the UART page is skipped: reading it eats input).
- */
-static void __attribute__((unused))
-nic_scan(void)
-{
-	unsigned long a;
-	volatile unsigned int *w;
-
-	puts_("h108boot scan: SYS 3304=");
-	puthex(*(volatile unsigned int *)0xB8003304u);
-	puts_("\n");
-	for (a = 0xB8000000u; a < 0xB8040000u; a += 0x1000) {
-		if (a == (UART_BASE & ~0xfffu))
-			continue;
-		w = (volatile unsigned int *)a;
-		if ((w[0] | w[1] | w[14] | w[15]) == 0)
-			continue;
-		puthex(a);
-		puts_(": ");	puthex(w[0]);
-		puts_(" ");	puthex(w[1]);
-		puts_(" ");	puthex(w[2]);
-		puts_(" ");	puthex(w[3]);
-		puts_(" | 38: ");	puthex(w[14]);
-		puts_(" ");	puthex(w[15]);
-		puts_("\n");
-	}
-	puts_("h108boot scan: done\n");
-}
-
-/*
- * Stop the Ethernet MAC.  Linux leaves its receive DMA running when it is
- * taken over: its descriptors are still handed to the NIC, so every frame
- * that arrives (ARP, DHCP and other broadcasts are constant on a LAN) would
- * be written into what is about to become the new kernel's memory.
- */
+/* Stop the switch's DMA to and from memory, and its interrupts. */
 static inline void __attribute__((unused))
-nic_stop(void)
+swnic_stop(void)
 {
-	/* The station address Linux programmed; the reset clears it. */
-	unsigned int id0 = NIC_IDR0, id1 = NIC_IDR1;
 	unsigned long n;
 
-	NIC_IMR = 0;
-	NIC_IOCMD = 0;			/* receiver and transmitter off */
-	NIC_CR = NIC_CR_RESET;
-	for (n = 0; n < 1000000ul && (NIC_CR & NIC_CR_RESET) != 0; n++)
-		continue;
-
-	/* Hand it on to the next kernel, which reads it from here. */
-	NIC_IDR0 = id0;
-	NIC_IDR1 = id1;
+	SWNIC_CPUIIMR = 0;
+	SWNIC_CPUICR = 0;	/* TX and RX off; the rings are forgotten */
+	for (n = 0; n < 100000ul; n++)	/* let a frame in flight land */
+		__asm__ volatile("" ::: "memory");
+	SWNIC_CPUIISR = 0xffffffffu;
 }
 
 /* Lexra cache control: an operation starts when its bit goes 0 -> 1. */

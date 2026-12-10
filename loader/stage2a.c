@@ -47,8 +47,7 @@ stage2a_main(struct loader_params *p)
 	unsigned long done, a;
 
 	WDTCNR = WDT_STOP;
-	nic_scan();
-	nic_stop();	/* before anything is copied: no more stray DMA */
+	swnic_stop();	/* before anything is copied: no more stray DMA */
 
 	puts_("\nh108boot 2a: gathering ");
 	puthex(len);
