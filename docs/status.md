@@ -22,11 +22,12 @@ not happened again in later boots with the same user programs, and its
 cause is unknown. The memory-disk kernel is built with `TRAP_SIGDEBUG` so
 that the next occurrence reports the faulting address and registers.
 
-**Floating point.** `sysctl vm.loadavg` prints `nan nan nan`. The board has
-no FPU and the kernel emulates floating point, so something on that path
-gives wrong results. Narrowed on hardware to the runtime `cvt.d.w`
-(int→double) emulation — constants are fine, the conversion is not. Full
-investigation and how to resume: [fp-bug-investigation.md](fp-bug-investigation.md).
+**Floating point — fixed.** `sysctl vm.loadavg` used to print `nan nan nan`:
+on the Lexra, hard-float COP1 arithmetic never reached the kernel's FP
+emulator and left its registers untouched. Userland is now built
+soft-float (`MKSOFTFLOAT=yes`); on the device `fptest` returns the exact
+IEEE-754 results and `vm.loadavg` prints `0.00 0.00 0.00`. See
+[fp-bug-investigation.md](fp-bug-investigation.md).
 
 **No real-time clock.** Time starts from the file system's time stamp.
 

@@ -1,7 +1,43 @@
-# Floating-point `nan` — investigation status (resume here)
+# Floating-point `nan` — investigation and fix
 
-`sysctl vm.loadavg` prints `0.00 nan nan` on the H108N. This is the running
-log of narrowing it down, and where to pick up next time.
+`sysctl vm.loadavg` printed `0.00 nan nan` on the H108N. This is the log of
+narrowing it down. **It is fixed** — see the resolution below.
+
+## Resolution
+
+**Cause.** Re-reading the `fptest` bits with the o32 calling convention in
+mind (the `double` reaches `showd()` in `$a2:$a3`, moved there with `mfc1`)
+showed that *every* COP1 arithmetic instruction — `cvt.d.w`, `add.d`,
+`mul.d`, `div.d`, `trunc.w.d` — left the FP registers untouched, while the
+data moves (`mtc1`, `mfc1`, `ldc1`, `sdc1`) worked. The emulator code for
+those instructions is stock and correct. The kernel never sets CU1 with
+`FPEMUL` (the only caller of `fpu_load()` is compiled out), so every COP1
+instruction ought to trap into `mips_emul_fp`; on the Lexra the arithmetic
+ones evidently do not.
+
+**Fix.** Build userland soft-float (`-V MKSOFTFLOAT=yes`, see
+[building.md](building.md)). The compiler then emits no COP1 instructions at
+all; libgcc does the math in integer code. It is also faster than
+trap-and-emulate.
+
+**Verified on the device** (same `fptest`, soft-float build):
+
+```
+cvt7    bits=401c000000000000 (int)=7       was 0000000000000007
+cvt3    bits=4008000000000000 (int)=3       was 0000000000000003
+cvt1    bits=3ff0000000000000 (int)=1       was (int)=0
+div3.5  bits=400c000000000000 (int)=3       was 0000000000000000
+mul14   bits=402c000000000000 (int)=14      was 0000000000000000
+add8    bits=4020000000000000 (int)=8
+load    bits=3f58000000000000 (int)=0       3/2048, was 0
+# sysctl vm.loadavg
+vm.loadavg: 0.00 0.00 0.00                  was 0.00 nan nan
+```
+
+Only `crt0.o` is still tagged hard-float (the linker warns); it does no
+floating point, so this is cosmetic.
+
+The rest of this file is the investigation as it happened.
 
 ## Bottom line (what we know)
 
