@@ -88,6 +88,9 @@ n=$("$TOOLS/bin/mipseb--netbsd-objdump" -d "$RB" \
       | grep -c -E "${TAB}(lwl|lwr|swl|swr)${TAB}" || true)
 echo "forbidden instructions in the ramdisk binary: $n"
 [ "$n" = "0" ] || { echo "FAIL: forbidden Lexra instruction in the ramdisk"; exit 1; }
+if "$TOOLS/bin/mipseb--netbsd-readelf" -l "$RB" | grep -q INTERP; then
+  echo "FAIL: the ramdisk binary is dynamically linked (no ld.elf_so on the ramdisk)"; exit 1
+fi
 ls -l "$RB" "$RAMDISK_FS"
 cp "$RAMDISK_FS" "$WORK/ramdisk.fs"	# kept for kernel-only rebuilds
 fi
