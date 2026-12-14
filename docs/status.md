@@ -47,6 +47,14 @@ every frame, uses a fixed locally administered MAC address
 firmware left. The host key is new on every boot, since nothing persists
 yet.
 
+**SPI flash: read only.** `rtflash(4)` drives the SPI controller at
+0xB8001200 (it sends only RDSR, RDID and READ) and attaches `flash(4)`
+devices: `/dev/flash0` is the whole 8 MB chip, `flash1`..`flash4` the stock
+partitions (bootloader, userconfig, kernel1, filesystem1), all read only.
+Read back over SSH (`dd if=/dev/rflash0`, about 1.1 MB/s) it matches an
+earlier backup exactly except for four 4 KB sectors in userconfig, which
+the stock firmware rewrites. There is no write or erase support yet.
+
 **Cache operations are coarse.** Every cache request flushes the whole
 cache. Correct, but slow.
 
@@ -66,6 +74,7 @@ flags but was **not** checked program by program.
 ## What would come next
 
 1. Network: take interrupts (IRQ 15), read the station address.
-2. A driver for the SPI flash, for a persistent root and a real install.
+2. SPI flash: write and erase (first in a scratch area), then a persistent
+   partition for the host key and settings, and finally a real install.
 3. Finding the cause of the `init` fault and of the floating point results.
 4. A time counter based on the second on-chip timer.
