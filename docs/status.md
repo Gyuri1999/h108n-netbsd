@@ -47,13 +47,18 @@ every frame, uses a fixed locally administered MAC address
 firmware left. The host key is new on every boot, since nothing persists
 yet.
 
-**SPI flash: read only.** `rtflash(4)` drives the SPI controller at
-0xB8001200 (it sends only RDSR, RDID and READ) and attaches `flash(4)`
-devices: `/dev/flash0` is the whole 8 MB chip, `flash1`..`flash4` the stock
-partitions (bootloader, userconfig, kernel1, filesystem1), all read only.
-Read back over SSH (`dd if=/dev/rflash0`, about 1.1 MB/s) it matches an
-earlier backup exactly except for four 4 KB sectors in userconfig, which
-the stock firmware rewrites. There is no write or erase support yet.
+**SPI flash: reads, and writes in a scratch window.** `rtflash(4)` drives
+the SPI controller at 0xB8001200 (status/data registers at +0x8/+0xc on this
+board). The chip is a Winbond W25Q64 (JEDEC ef4017, 8 MB), status register
+00. `flash(4)` devices: `/dev/flash0` is the whole chip and `flash1`..`flash4`
+the stock partitions (bootloader, userconfig, kernel1, filesystem1), all
+read only; `flash5` is a 64 KB scratch window at 0x7f0000, blank in the
+stock image, and the only place the driver itself will erase (4 KB sector
+erase) or program (256-byte pages). Read back over SSH at about 1.1 MB/s,
+the chip matches an earlier backup except for four sectors of userconfig
+that the stock firmware rewrites. `tools/flash-write-test.sh` checks blank,
+write and read-back, erase, and that a read-only partition refuses writes:
+all pass. The status register is never written.
 
 **Cache operations are coarse.** Every cache request flushes the whole
 cache. Correct, but slow.
@@ -74,7 +79,7 @@ flags but was **not** checked program by program.
 ## What would come next
 
 1. Network: take interrupts (IRQ 15), read the station address.
-2. SPI flash: write and erase (first in a scratch area), then a persistent
-   partition for the host key and settings, and finally a real install.
+2. SPI flash: a persistent area (in the blank tail of filesystem1) for the
+   host key and settings, then a real install with NetBSD in flash.
 3. Finding the cause of the `init` fault and of the floating point results.
 4. A time counter based on the second on-chip timer.
