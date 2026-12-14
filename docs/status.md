@@ -34,15 +34,18 @@ IEEE-754 results and `vm.loadavg` prints `0.00 0.00 0.00`. See
 **Nothing is persistent.** There is no flash driver. The root file system
 lives in RAM and the system is loaded from the stock Linux on every boot.
 
-**Network: first version.** The LAN ports work through `rtsw(4)`, a driver
-for the CPU interface of the integrated switch core at 0xB8010000 (the
-SoC's Fast Ethernet MAC at 0xB8018000 is not clocked on this board). Ping
-works both ways with no loss. Limits of this first version: it polls from
-a callout instead of taking interrupts, copies every frame, uses a fixed
-locally administered MAC address (02:00:86:72:00:01), relies on the switch
-configuration the stock firmware left, and still prints bring-up
-diagnostics on the console. Configure it by hand:
-`ifconfig rtsw0 inet 192.168.1.250 netmask 255.255.255.0 up`.
+**Network and SSH: first version.** The LAN ports work through `rtsw(4)`,
+a driver for the CPU interface of the integrated switch core at 0xB8010000
+(the SoC's Fast Ethernet MAC at 0xB8018000 is not clocked on this board).
+At boot the memory disk's `.profile` sets rtsw0 to 192.168.1.250/24, makes
+an ed25519 host key on the device, fetches root's `authorized_keys` from
+the tftp server that served the loader (192.168.1.2:6969), and starts
+`sshd` (public keys only) if it got one: `ssh root@192.168.1.250` works.
+Limits: rtsw polls from a callout instead of taking interrupts, copies
+every frame, uses a fixed locally administered MAC address
+(02:00:86:72:00:01) and relies on the switch configuration the stock
+firmware left. The host key is new on every boot, since nothing persists
+yet.
 
 **Cache operations are coarse.** Every cache request flushes the whole
 cache. Correct, but slow.
@@ -54,15 +57,15 @@ timer, the interrupt levels will be wrong.
 
 ## What was checked for forbidden instructions
 
-The kernel, the loader, the panel, the ramdisk binary and the static and
+The kernel, the loader, the panel, the ramdisk binary (now with OpenSSH,
+checked by every full build, which also fails if it is not static) and the static and
 shared C library were disassembled and searched for `lwl`, `lwr`, `swl` and
 `swr`: none. The rest of the installed base system was built with the same
 flags but was **not** checked program by program.
 
 ## What would come next
 
-1. Network: remove the diagnostics, take interrupts (IRQ 15), read the
-   station address, then SSH.
+1. Network: take interrupts (IRQ 15), read the station address.
 2. A driver for the SPI flash, for a persistent root and a real install.
 3. Finding the cause of the `init` fault and of the floating point results.
 4. A time counter based on the second on-chip timer.
