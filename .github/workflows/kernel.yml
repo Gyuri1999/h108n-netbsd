@@ -36,7 +36,7 @@ jobs:
 
       - name: Resolve fork branch commit (tools cache key)
         id: fork
-        run: echo "sha=$(git ls-remote https://github.com/Gyuri1999/src.git h108n-lexra | cut -f1)" >> "$GITHUB_OUTPUT"
+        run: echo "sha=$(git ls-remote https://github.com/Gyuri1999/src.git h108n-wifi | cut -f1)" >> "$GITHUB_OUTPUT"
 
       - name: Cache cross toolchain
         uses: actions/cache@v4
@@ -47,7 +47,7 @@ jobs:
 
       - name: Kernel and loader (ramdisk reused)
         env:
-          BRANCH: h108n-lexra
+          BRANCH: h108n-wifi
           WORK: ${{ github.workspace }}/nb
           FULL: "1"
           REPO: ${{ github.workspace }}
