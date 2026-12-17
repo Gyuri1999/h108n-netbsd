@@ -95,8 +95,11 @@ def check(img, off):
             # newer liblzma rejects a marker after a known size.  The
             # loader stops at the size (tools/emu_lzma.py); decode here
             # with the size marked unknown and compare afterwards.
-            out = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE).decompress(
-                k[:5] + b'\xff' * 8 + k[13:])
+            try:        # vendor style: known size, no end marker
+                out = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE).decompress(k)
+            except lzma.LZMAError:
+                out = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE).decompress(
+                    k[:5] + b'\xff' * 8 + k[13:])
             if size != 2 ** 64 - 1:
                 test('size match', len(out) == size)
             test('LZMA', True, '%#x bytes at %#x..%#x'
