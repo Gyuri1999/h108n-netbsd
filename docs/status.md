@@ -104,6 +104,7 @@ flags but was **not** checked program by program.
 ## What would come next
 
 1. Network: take interrupts (IRQ 15), read the station address.
-2. SPI flash: a real install with NetBSD in flash, without the stock Linux.
+2. ~~SPI flash: a real install with NetBSD in flash, without the stock Linux.~~
+   Done: NetBSD boots from flash on power-on (docs/install-plan.md).
 3. Finding the cause of the `init` fault and of the floating point results.
 4. A time counter based on the second on-chip timer.

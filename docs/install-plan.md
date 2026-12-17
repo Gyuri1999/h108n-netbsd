@@ -73,6 +73,26 @@ LZMA SDK decoder returns an error for an unknown size. `zteimg.py build`
 now writes the real size, as the vendor image has it, and `check` fails
 an unknown size.
 
+**Third attempt (2026-12-17): NetBSD boots from flash.** Two more
+problems showed on the way, both fixed:
+- After inflating, the loader overwrites the start of the image at
+  0x80002000. A diagnostic stub there printed three characters and
+  died 0x60 bytes in, so the watchdog reset the board and the loader
+  booted again, in a loop. The stock kernel keeps only a jump there,
+  followed by 1 KB of zeros. The image now does the same: `j 0x80008000`
+  at 0x80002000, zeros, the stub at 0x80008000, the kernel at
+  0x80010000.
+- Before it jumps, the loader powers down the PHYs of ports 1-4 (BMCR
+  power-down) and changes their port control registers (sets bit 25,
+  clears bit 0 of 0xbb804108..0xbb804114). The RAM boot path never does
+  this, so the link stayed down only when booting from flash. `rtsw`
+  now undoes both at attach; it prints "port N: pcr ... -> on".
+
+The result: power on, then "ok!", "h108n flashboot: jumping to
+80010000", NetBSD, "settings restored from flash", and sshd after about
+24 s. The link comes up and the board answers ping. Stock Linux is no
+longer in the flash; `stock.bin` (step 3a) puts it back.
+
 **3c. Back to stock, any time:** step 3a with the recovery image.
 
 ## What can go wrong
