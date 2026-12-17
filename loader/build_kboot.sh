@@ -1,6 +1,8 @@
 #!/bin/sh
 # Wrap a NetBSD kernel into tftp/h108nb.ko, the Linux module that boots it,
-# and into tftp/h108nb.ram, the image for the boot loader's tftpm.
+# into tftp/h108nb.ram, the image for the boot loader's tftpm, and into
+# tftp/h108nb.zte, a ZTE firmware image for the flash (never written by
+# any script: see docs/install-plan.md).
 # usage: TOOLS=<tooldir>/bin build_kboot.sh path/to/netbsd
 set -eu
 cd "$(dirname "$0")"
@@ -68,14 +70,25 @@ print('ramboot image %d KB at %#x, ends %#x, compressed copy at %#x'
 sys.exit(0 if $RAMB + n <= high else 1)
 PYEOF
 
+# Flash boot stub: the boot loader inflates the kernel partition to
+# 0x80002000; the stub sits there with the kernel at its own address.
+FLB=0x80002000
+${X}gcc $CF -DMAIN=flashboot_main -DSTACK="($FLB - 16)" -c -o obj/startfb.o stage_start.S
+${X}gcc $CF -DENTRY_ADDR=${ENTRY}ul -c -o obj/flashboot.o flashboot.c
+${X}ld -nostdlib -static -T stage2.ld --defsym BASE=$FLB \
+    -o obj/flashboot.elf obj/startfb.o obj/flashboot.o
+${X}objcopy -O binary obj/flashboot.elf obj/flashboot.bin
+python3 -I ../tools/zteimg.py build obj/flashboot.bin $FLB obj/netbsd.bin $LOAD tftp/h108nb.zte
+python3 -I ../tools/zteimg.py check tftp/h108nb.zte 0
+
 ${X}gcc $CF -mlong-calls -DLOAD_ADDR=${LOAD}ul -DENTRY_ADDR=${ENTRY}ul \
     -DSTAGE2='"obj/stage2a.bin"' -DPAYLOAD='"obj/netbsd.z"' \
     -c -o tftp/h108nb.ko h108kboot.c
 
-for m in tftp/h108nb.ko obj/stage2a.elf obj/stage2b.elf obj/ramboot.elf; do
+for m in tftp/h108nb.ko obj/stage2a.elf obj/stage2b.elf obj/ramboot.elf obj/flashboot.elf; do
 	if ${X}objdump -d "$m" | grep -E '	(lwl|lwr|swl|swr)	' >/dev/null; then
 		echo "ERROR: $m contains lwl/lwr/swl/swr" >&2; exit 1
 	fi
 done
-ls -l obj/stage2a.bin obj/stage2b.bin tftp/h108nb.ko tftp/h108nb.ram
+ls -l obj/stage2a.bin obj/stage2b.bin tftp/h108nb.ko tftp/h108nb.ram tftp/h108nb.zte
 echo "ok: no lwl/lwr/swl/swr in loader"

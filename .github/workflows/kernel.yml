@@ -61,4 +61,5 @@ jobs:
           path: |
             loader/tftp/h108nb.ko
             loader/tftp/h108nb.ram
+            loader/tftp/h108nb.zte
           if-no-files-found: error
