@@ -71,13 +71,25 @@ sys.exit(0 if $RAMB + n <= high else 1)
 PYEOF
 
 # Flash boot stub: the boot loader inflates the kernel partition to
-# 0x80002000; the stub sits there with the kernel at its own address.
+# 0x80002000 and jumps there.  Something in the loader overwrites the
+# start of that area after inflating (code there died 0x60 bytes in);
+# the stock kernel keeps only a jump there followed by 1 KB of zeros.
+# Do the same: a jump at 0x80002000, the stub at 0x80008000, the kernel
+# at its own address.
 FLB=0x80002000
-${X}gcc $CF -DMAIN=flashboot_main -DSTACK="($FLB - 16)" -c -o obj/startfb.o stage_start.S
+FLC=0x80008000
+${X}gcc $CF -DMAIN=flashboot_main -DSTACK="($FLC - 16)" -c -o obj/startfb.o stage_start.S
 ${X}gcc $CF -DENTRY_ADDR=${ENTRY}ul -c -o obj/flashboot.o flashboot.c
-${X}ld -nostdlib -static -T stage2.ld --defsym BASE=$FLB \
+${X}ld -nostdlib -static -T stage2.ld --defsym BASE=$FLC \
     -o obj/flashboot.elf obj/startfb.o obj/flashboot.o
-${X}objcopy -O binary obj/flashboot.elf obj/flashboot.bin
+${X}objcopy -O binary obj/flashboot.elf obj/flashboot.code
+python3 -I - obj/flashboot.code obj/flashboot.bin $FLB $FLC <<'PYEOF'
+import struct, sys
+code = open(sys.argv[1], 'rb').read()
+flb, flc = int(sys.argv[3], 0), int(sys.argv[4], 0)
+jump = struct.pack('>II', (2 << 26) | ((flc >> 2) & 0x3ffffff), 0)  # j FLC; nop
+open(sys.argv[2], 'wb').write(jump + bytes(flc - flb - 8) + code)
+PYEOF
 python3 -I ../tools/zteimg.py build obj/flashboot.bin $FLB obj/netbsd.bin $LOAD tftp/h108nb.zte
 python3 -I ../tools/zteimg.py check tftp/h108nb.zte 0
 
