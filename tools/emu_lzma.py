@@ -10,7 +10,7 @@ routine at 0x81e0c6e4 with Unicorn: (dest 0x80002000, &size, kernel
 partition, length), with malloc and free stubbed. It prints the
 routine's return value, where 0 is what the loader needs to boot. If
 EXPECTED is given, it also compares the output with that file. Needs
-the Python packages unicorn and pyserial.
+the Python package unicorn.
 
 This found the second install failure (-3: the .lzma header said "size
 unknown") before a third flash write.
