@@ -23,6 +23,14 @@
 #define STAGE2B_ADDR	0x81f00000ul
 #define STAGE2B_STACK	(STAGE2B_ADDR + 0x10000ul - 32)
 
+/*
+ * RAM boot (ramboot.c): where the boot loader's "tftpm" puts the file,
+ * its load address 0x80000000 plus 0x300000.  The image must end below
+ * the compressed copy that it makes at the top of RAM.
+ */
+#define RAMBOOT_ADDR	0x80300000ul
+#define RAMBOOT_STACK	(RAMBOOT_ADDR - 32)
+
 /* Largest compressed kernel that fits between GATHER_ADDR and stage 2a. */
 #define GATHER_MAX	(STAGE2A_ADDR - GATHER_ADDR)
 

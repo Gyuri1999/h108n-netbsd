@@ -4,6 +4,10 @@
 Serves files from one directory on an unprivileged UDP port (default 6969),
 octet mode, 512-byte blocks.  Only plain file names are accepted, so nothing
 outside the directory can be read.  Usage: tftpd.py DIR [PORT] [BIND_ADDR]
+
+Transfers always go out from BIND_ADDR.  macOS lets an ordinary user open
+a port below 1024 only on the wildcard address, so for those (port 69, for
+the boot loader's tftpm) requests are received on 0.0.0.0.
 """
 import os
 import socket
@@ -41,7 +45,7 @@ def main():
     port = int(sys.argv[2]) if len(sys.argv) > 2 else 6969
     bind = sys.argv[3] if len(sys.argv) > 3 else '0.0.0.0'
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.bind((bind, port))
+    sock.bind(('0.0.0.0' if port < 1024 else bind, port))
     print('tftpd: serving %s on %s:%d' % (root, bind, port), flush=True)
     while True:
         pkt, peer = sock.recvfrom(1024)

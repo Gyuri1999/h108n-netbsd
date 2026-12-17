@@ -58,5 +58,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: h108nb-ko
-          path: loader/tftp/h108nb.ko
+          path: |
+            loader/tftp/h108nb.ko
+            loader/tftp/h108nb.ram
           if-no-files-found: error

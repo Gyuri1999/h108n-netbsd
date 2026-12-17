@@ -1,5 +1,6 @@
 #!/bin/sh
-# Wrap a NetBSD kernel into tftp/h108nb.ko, the Linux module that boots it.
+# Wrap a NetBSD kernel into tftp/h108nb.ko, the Linux module that boots it,
+# and into tftp/h108nb.ram, the image for the boot loader's tftpm.
 # usage: TOOLS=<tooldir>/bin build_kboot.sh path/to/netbsd
 set -eu
 cd "$(dirname "$0")"
@@ -9,7 +10,7 @@ KERNEL=${1:?usage: build_kboot.sh path/to/netbsd}
 CF="-Os -ffreestanding -fno-pic -mno-abicalls -G 0 -msoft-float -march=mips1 -mlexra -EB \
  -fno-tree-loop-distribute-patterns -fno-asynchronous-unwind-tables -Wall -Wextra"
 # Addresses from loader.h
-GATHER=0x80010000; S2A=0x804c0000; S2B=0x81f00000
+GATHER=0x80010000; S2A=0x804c0000; S2B=0x81f00000; RAMB=0x80300000
 mkdir -p tftp obj
 
 # Kernel: flat image starting at its load address, then raw DEFLATE.
@@ -49,14 +50,32 @@ ok = z <= s2a - gather and end < high and os.path.getsize('obj/stage2a.bin') < 0
 sys.exit(0 if ok else 1)
 PYEOF
 
+# RAM boot image for the boot loader's tftpm: runs where tftpm puts it.
+${X}gcc $CF -DMAIN=ramboot_main -DSTACK="($RAMB - 32)" -c -o obj/startrb.o stage_start.S
+${X}gcc $CF -DLOAD_ADDR=${LOAD}ul -DENTRY_ADDR=${ENTRY}ul \
+    -DSTAGE2B='"obj/stage2b.bin"' -DPAYLOAD='"obj/netbsd.z"' \
+    -c -o obj/ramboot.o ramboot.c
+${X}ld -nostdlib -static -T stage2.ld --defsym BASE=$RAMB \
+    -o obj/ramboot.elf obj/startrb.o obj/ramboot.o
+${X}objcopy -O binary obj/ramboot.elf tftp/h108nb.ram
+python3 -I - <<PYEOF
+import os, sys
+n = os.path.getsize('tftp/h108nb.ram')
+z = os.path.getsize('obj/netbsd.z')
+high = $S2B - ((z + 15) & ~15)
+print('ramboot image %d KB at %#x, ends %#x, compressed copy at %#x'
+      % (n // 1024, $RAMB, $RAMB + n, high))
+sys.exit(0 if $RAMB + n <= high else 1)
+PYEOF
+
 ${X}gcc $CF -mlong-calls -DLOAD_ADDR=${LOAD}ul -DENTRY_ADDR=${ENTRY}ul \
     -DSTAGE2='"obj/stage2a.bin"' -DPAYLOAD='"obj/netbsd.z"' \
     -c -o tftp/h108nb.ko h108kboot.c
 
-for m in tftp/h108nb.ko obj/stage2a.elf obj/stage2b.elf; do
+for m in tftp/h108nb.ko obj/stage2a.elf obj/stage2b.elf obj/ramboot.elf; do
 	if ${X}objdump -d "$m" | grep -E '	(lwl|lwr|swl|swr)	' >/dev/null; then
 		echo "ERROR: $m contains lwl/lwr/swl/swr" >&2; exit 1
 	fi
 done
-ls -l obj/stage2a.bin obj/stage2b.bin tftp/h108nb.ko
+ls -l obj/stage2a.bin obj/stage2b.bin tftp/h108nb.ko tftp/h108nb.ram
 echo "ok: no lwl/lwr/swl/swr in loader"
