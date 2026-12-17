@@ -9,7 +9,10 @@ image file (OFFSET 0).  Prints the header and repeats every test the
 stock boot loader makes before it boots an image or accepts it as an
 upgrade: magic, fwclass, upgrade key, header CRC32 (bytes 0x14..0xb8,
 stored at 0xb8), kernel CRC32 (0x50), file system CRC32 (0x5c),
-hardware version byte (0xa0) and the word at 0xcc.  For an image file
+hardware version byte (0xa0) and the word at 0xcc.  It also checks that
+the kernel fills its partition and ends in 0x100 bytes of 0xff: the
+loader's upgrade programs only "kernel length" bytes counted from the
+header, so it never writes those last 0x100 bytes.  For an image file
 it also decodes the LZMA kernel partition.
 
 build: makes an image whose kernel partition decompresses, at the
@@ -77,6 +80,9 @@ def check(img, off):
     test('fs CRC', c == fcrc and len(f) == flen, '%08x at %#x' % (c, fstart))
     test('hw version', h[0xa0] == 0)
     test('word 0xcc', be(h, 0xcc) != 0xffffffff)
+    test('fills part.', hlen + klen == ksize
+         and img[off + ksize - 0x100:off + ksize] == b'\xff' * 0x100,
+         '(loader programs klen bytes from the header: tail must be 0xff)')
     test('layout', hlen + klen <= ksize and koff + ksize <= foff
          and foff + fsize <= 0x800000 and foffs == foff - koff)
     if off == 0:
@@ -101,6 +107,12 @@ def build(stub, stub_addr, kernel, kernel_addr, out):
         'dict_size': 1 << 23, 'lc': 3, 'lp': 0, 'pb': 2}])
     if HDR + len(z) > KSIZE:
         sys.exit('kernel partition too small: %#x > %#x' % (HDR + len(z), KSIZE))
+    used = len(z)
+    # The loader's upgrade programs "kernel length" bytes starting at the
+    # header, not after it, so the last 0x100 bytes of the kernel never
+    # reach the flash.  The vendor pads the kernel with 0xff to fill the
+    # partition; the lost bytes are then 0xff, as the erase left them.
+    z += b'\xff' * (KSIZE - HDR - len(z))
     fs = b'NetBSD/h108n: no file system here\n'.ljust(0x1000, b'\0')
 
     h = bytearray(HDR)
@@ -118,7 +130,7 @@ def build(stub, stub_addr, kernel, kernel_addr, out):
     img += b'\xff' * (FPART - KPART - len(img)) + fs
     open(out, 'wb').write(img)
     print('%s: kernel partition %d KB used of %d KB, image %#x bytes'
-          % (out, (HDR + len(z)) // 1024, KSIZE // 1024, len(img)))
+          % (out, (HDR + used) // 1024, KSIZE // 1024, len(img)))
 
 
 if __name__ == '__main__':

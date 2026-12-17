@@ -54,6 +54,16 @@ This proves path A of docs/recovery.md before we depend on it.
 4. Power-cycle. Expected: "Found image at 0xbd080000", "ok!",
    "h108n flashboot", the NetBSD boot, and sshd with the keys from flash.
 
+**First attempt at 3b (2026-12-17):** "Flashing OK!", but at boot the
+loader said "kernel crc error!" and stopped at its console. Nothing was
+damaged. Reading the flash back (NetBSD booted in RAM, `dd` of
+/dev/rflash0) showed the image correct except for the last 0x100 bytes
+of the kernel, which were still 0xff. The loader's upgrade programs
+"kernel length" bytes counted from the start of the file, header
+included, so it always drops the kernel's last 0x100 bytes. The vendor
+image avoids this because its kernel fills the partition with a 0xff
+tail. `zteimg.py build` now does the same, and `check` tests for it.
+
 **3c. Back to stock, any time:** step 3a with the recovery image.
 
 ## What can go wrong
