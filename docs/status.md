@@ -70,6 +70,21 @@ that the stock firmware rewrites. `tools/flash-write-test.sh` checks blank,
 write and read-back, erase, and that a read-only partition refuses writes:
 all pass. The status register is never written.
 
+**Boot loader: understood well enough to plan an install.** The flash starts
+with Realtek's "RTL8676 LOADER (LZMA)" V1.0.2 (runs at 0x81e00000). Sending
+`1` on the serial line during its 2-second window opens its console
+(`<RTL867X>`, `tools/bootcon.py`): `help`, `info` (entry and load address
+0x80000000), `r`/`w`/`d` memory, `run`, `load`, `entry`, and `tftp`,
+`tftpm`, `xmodem`, `web`. `tftp`, `xmodem` and `web` **write the flash** (a
+file of 128 KB or less goes over the boot loader itself); `tftpm` loads to
+RAM and boots from there. The console's `reboot` does nothing here: power
+cycle instead. The stock image at 0x80000 has a 256-byte ZTE header: magic
+`99999999 44444444 55555555 aaaaaaaa`, kernel length and CRC32 at 0x48/0x50
+(data from header + 0x100), file system length and CRC32 at 0x54/0x5c
+(squashfs at 0x2c0000), partition offsets and sizes at 0x60..0x6c, and a
+CRC32 of header bytes 0x14..0xb8 stored at 0xb8. All three checksums were
+verified against the flash backup.
+
 **Cache operations are coarse.** Every cache request flushes the whole
 cache. Correct, but slow.
 
