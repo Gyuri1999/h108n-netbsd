@@ -39,7 +39,7 @@ and the network DMA, flushes the caches and jumps.
 
 ## Steps
 
-**3a. Rehearse the recovery (flash write, same bytes).**
+**3a. Rehearse the recovery (flash write, same bytes). DONE 2026-12-17: "Flashing OK!", and the stock firmware boots.**
 1. In the loader console, `tftp` the stock recovery image. The loader
    rewrites kernel1/filesystem1 with exactly what is already there.
 2. Power-cycle: the stock firmware must come up as before.

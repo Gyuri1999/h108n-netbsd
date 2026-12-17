@@ -56,7 +56,10 @@ def main():
         path = os.path.join(root, name)
         if os.path.basename(name) != name or not os.path.isfile(path):
             print('tftpd: %s asked for %r: refused' % (peer[0], name), flush=True)
-            sock.sendto(struct.pack('>HH', ERROR, 1) + b'not found\0', peer)
+            try:
+                sock.sendto(struct.pack('>HH', ERROR, 1) + b'not found\0', peer)
+            except OSError as e:
+                print('tftpd: error reply to %s failed: %s' % (peer[0], e), flush=True)
             continue
         with open(path, 'rb') as f:
             data = f.read()

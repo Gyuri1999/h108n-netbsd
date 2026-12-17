@@ -29,6 +29,7 @@ firmware.
 * The router runs no DHCP server while it sits in the boot loader. Give
   the Mac's Ethernet a fixed address:
   `sudo networksetup -setmanual Ethernet 192.168.1.2 255.255.255.0`.
+* The loader truncates TFTP file names to 20 characters, so keep names short.
 * The loader sends on every LAN port but receives on only one. On the
   other ports, tftpm fails with "lookupARP failed". If that happens, move
   the cable from port to port and run tftpm again.

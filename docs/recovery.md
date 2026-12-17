@@ -35,7 +35,22 @@ flash 0x68 (0x2c0000), and the header and kernel from the start of the
 file to flash 0x60 (0x80000). The recovery image above has exactly this
 layout: it is the flash range itself.
 
-This path has been read from the loader's code but not yet run. A file of
+**Tested on 2026-12-17.** The recovery image, served as `stock.bin`,
+was written over itself. The loader printed "version file", then
+erased and programmed the file system (0x2C0000, flen 3518464, erasing
+the whole 0x540000 partition), then the kernel partition (0x80000,
+0x240000). It ended with "Flashing OK!". After a power cycle the stock
+firmware booted as before.
+
+Notes:
+
+* The loader erases whole partitions as the image header gives them.
+  The stock header's file system partition runs to 0x800000, so going
+  back to stock also clears the scratch window (the saved SSH keys).
+* File names are truncated to 20 characters.
+* The console's `reboot` does nothing: power-cycle instead, from the
+  power switch. Do not press the reset button, which is a factory
+  reset in the stock firmware. A file of
 **128 KB or less** sent the same way is written over the **boot loader
 itself**, so always check the file name and size first.
 
