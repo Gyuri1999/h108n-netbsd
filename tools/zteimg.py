@@ -88,8 +88,12 @@ def check(img, off):
     if off == 0:
         end = koff + foffs + flen       # what the loader writes
         test('no scratch', end <= SCRATCH, 'writes flash up to %#x' % end)
+        size = struct.unpack_from('<Q', k, 5)[0]
+        test('LZMA size', size != 2 ** 64 - 1, '%#x (the loader refuses "unknown")' % size)
         try:
             out = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE).decompress(k)
+            if size != 2 ** 64 - 1:
+                test('size match', len(out) == size)
             test('LZMA', True, '%#x bytes at %#x..%#x'
                  % (len(out), LOADER_DEST, LOADER_DEST + len(out)))
             test('below loader', LOADER_DEST + len(out) < 0x81e00000)
@@ -105,6 +109,11 @@ def build(stub, stub_addr, kernel, kernel_addr, out):
     z = lzma.compress(flat, format=lzma.FORMAT_ALONE, filters=[{
         'id': lzma.FILTER_LZMA1, 'preset': 9 | lzma.PRESET_EXTREME,
         'dict_size': 1 << 23, 'lc': 3, 'lp': 0, 'pb': 2}])
+    # liblzma's .lzma encoder writes "size unknown" (all 0xff) and an end
+    # marker; the loader's decoder refuses an unknown size (LzmaDecode
+    # returns -3, "failed!" at boot).  Put the real size in, as the
+    # vendor's image has it; the decoder then stops at that size.
+    z = z[:5] + struct.pack('<Q', len(flat)) + z[13:]
     if HDR + len(z) > KSIZE:
         sys.exit('kernel partition too small: %#x > %#x' % (HDR + len(z), KSIZE))
     used = len(z)

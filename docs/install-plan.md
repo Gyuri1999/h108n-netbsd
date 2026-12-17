@@ -64,6 +64,15 @@ included, so it always drops the kernel's last 0x100 bytes. The vendor
 image avoids this because its kernel fills the partition with a 0xff
 tail. `zteimg.py build` now does the same, and `check` tests for it.
 
+**Second attempt (2026-12-17):** the loader accepted the image ("Found
+image", "validImgNum: 1"), but decompression failed ("failed!"). It
+then went to "Listening..." on 192.168.1.254. The cause is that
+liblzma's .lzma encoder writes the uncompressed size as unknown
+(all 0xff) and ends the stream with an end marker, and the loader's
+LZMA SDK decoder returns an error for an unknown size. `zteimg.py build`
+now writes the real size, as the vendor image has it, and `check` fails
+an unknown size.
+
 **3c. Back to stock, any time:** step 3a with the recovery image.
 
 ## What can go wrong
