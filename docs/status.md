@@ -70,6 +70,19 @@ that the stock firmware rewrites. `tools/flash-write-test.sh` checks blank,
 write and read-back, erase, and that a read-only partition refuses writes:
 all pass. The status register is never written.
 
+**Web interface.** `webui`, a small HTTP/1.0 server in the memory disk,
+serves `http://192.168.1.250/`: status, network settings (address,
+netmask, gateway, host name), SSH keys, save, reboot. The first visit
+sets the password of user `admin` (bcrypt, kept in flash with the other
+settings); after that every page asks for it. Forms are accepted only
+from the router's own pages. The pages are the shell script
+`/var/www/ui`.
+
+**PCIe: link up.** `rtlpcie(4)` repeats the stock kernel's bring-up
+(card reset on GPIO 11, PCIe block reset, PHY parameters for this chip,
+revision 0x6333) and finds the Wi-Fi chip at once: `10ec:818b`, the
+RTL8192EE, class 0280. There is no pci(4) bus and no Wi-Fi driver yet.
+
 **Boot loader: understood well enough to plan an install.** The flash starts
 with Realtek's "RTL8676 LOADER (LZMA)" V1.0.2 (runs at 0x81e00000). Sending
 `1` on the serial line during its 2-second window opens its console
