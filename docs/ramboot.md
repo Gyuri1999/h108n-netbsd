@@ -24,6 +24,21 @@ registers, so they do no harm. Write the word through the uncached alias
 Nothing touches the flash, and a power cycle brings back the stock
 firmware.
 
+## Network notes
+
+* The router runs no DHCP server while it sits in the boot loader. Give
+  the Mac's Ethernet a fixed address:
+  `sudo networksetup -setmanual Ethernet 192.168.1.2 255.255.255.0`.
+* The loader sends on every LAN port but receives on only one. On the
+  other ports, tftpm fails with "lookupARP failed". If that happens, move
+  the cable from port to port and run tftpm again.
+
+## Result
+
+First tried on 2026-12-17. tftpm fetched 4148992 bytes. The kernel was
+inflated, NetBSD booted, settings were restored from flash, and sshd came
+up. The stock Linux never ran, and the flash was not written.
+
 ## Steps
 
 1. On the Mac, serve the image on the standard TFTP port. macOS allows
@@ -32,7 +47,9 @@ firmware.
 
        python3 -I loader/tftpd.py <dir with h108nb.ram> 69 192.168.1.2
 
-2. Run `tools/bootcon.py` and power-cycle the router. In the console:
+2. Run `tools/ramboot.py <serial port> <log>` and power-cycle the router.
+   The script does the following by itself, and stops before the `w` if
+   either check fails:
 
        r 0xa1e06c14            (must show 0c7811d5)
        r 0x81e7ca14            (load address, must show 80000000)
