@@ -31,21 +31,31 @@ IEEE-754 results and `vm.loadavg` prints `0.00 0.00 0.00`. See
 
 **No real-time clock.** Time starts from the file system's time stamp.
 
-**Nothing is persistent.** There is no flash driver. The root file system
-lives in RAM and the system is loaded from the stock Linux on every boot.
+**Little is persistent.** The root file system lives in RAM and the system
+is loaded from the stock Linux on every boot. Only the SSH host key and
+root's `authorized_keys` survive a reboot, in the flash scratch window (see
+below).
 
 **Network and SSH: first version.** The LAN ports work through `rtsw(4)`,
 a driver for the CPU interface of the integrated switch core at 0xB8010000
 (the SoC's Fast Ethernet MAC at 0xB8018000 is not clocked on this board).
 At boot the memory disk's `.profile` sets rtsw0 to 192.168.1.250/24, makes
-an ed25519 host key on the device, fetches root's `authorized_keys` from
-the tftp server that served the loader (192.168.1.2:6969), and starts
-`sshd` (public keys only) if it got one: `ssh root@192.168.1.250` works.
+an ed25519 host key on the device unless one was kept in flash, fetches
+root's `authorized_keys` from the tftp server that served the loader
+(192.168.1.2:6969) if it answers, and starts `sshd` (public keys only) if it
+has keys: `ssh root@192.168.1.250` works.
 Limits: rtsw polls from a callout instead of taking interrupts, copies
 every frame, uses a fixed locally administered MAC address
 (02:00:86:72:00:01) and relies on the switch configuration the stock
-firmware left. The host key is new on every boot, since nothing persists
-yet.
+firmware left.
+
+**Settings kept in flash.** `/sbin/saveconf` writes the SSH host key and
+root's `authorized_keys` as a ustar archive to `/dev/flash5` (erase, write,
+then list it back); `saveconf -c` clears it. At boot `.profile` extracts the
+archive if there is one and runs `saveconf` only when something changed (a
+new host key, or a different `authorized_keys` from tftp), so the flash is
+not rewritten every boot. Checked on the device: after a power cycle the
+host key was the same and `ssh` connected without a host-key prompt.
 
 **SPI flash: reads, and writes in a scratch window.** `rtflash(4)` drives
 the SPI controller at 0xB8001200 (status/data registers at +0x8/+0xc on this
@@ -79,7 +89,6 @@ flags but was **not** checked program by program.
 ## What would come next
 
 1. Network: take interrupts (IRQ 15), read the station address.
-2. SPI flash: a persistent area (in the blank tail of filesystem1) for the
-   host key and settings, then a real install with NetBSD in flash.
+2. SPI flash: a real install with NetBSD in flash, without the stock Linux.
 3. Finding the cause of the `init` fault and of the floating point results.
 4. A time counter based on the second on-chip timer.
