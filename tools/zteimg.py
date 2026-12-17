@@ -91,7 +91,12 @@ def check(img, off):
         size = struct.unpack_from('<Q', k, 5)[0]
         test('LZMA size', size != 2 ** 64 - 1, '%#x (the loader refuses "unknown")' % size)
         try:
-            out = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE).decompress(k)
+            # liblzma always ends a .lzma stream with an end marker, and
+            # newer liblzma rejects a marker after a known size.  The
+            # loader stops at the size (tools/emu_lzma.py); decode here
+            # with the size marked unknown and compare afterwards.
+            out = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE).decompress(
+                k[:5] + b'\xff' * 8 + k[13:])
             if size != 2 ** 64 - 1:
                 test('size match', len(out) == size)
             test('LZMA', True, '%#x bytes at %#x..%#x'
