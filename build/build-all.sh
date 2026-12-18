@@ -93,6 +93,12 @@ if "$TOOLS/bin/mipseb--netbsd-readelf" -l "$RB" | grep -q INTERP; then
 fi
 ls -l "$RB" "$RAMDISK_FS"
 cp "$RAMDISK_FS" "$WORK/ramdisk.fs"	# kept for kernel-only rebuilds
+# The same crunched binary with its symbols, for reading crash addresses
+# (the image holds the stripped one; relinking gives identical code).
+( cd "$OBJ/distrib/evbmips/rtl8672ramdisk" && rm -f ramdiskbin &&
+  "$TOOLS/bin/nbmake-evbmips-eb" -f ramdiskbin.mk ramdiskbin &&
+  cp ramdiskbin "$WORK/ramdiskbin.debug" ) ||
+  echo "warning: no symbol copy of the ramdisk binary"
 fi
 
 echo ">>> [full] RTL8672_MD kernel"

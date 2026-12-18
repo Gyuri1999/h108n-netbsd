@@ -57,3 +57,10 @@ jobs:
           name: ramdisk-fs
           path: nb/ramdisk.fs
           if-no-files-found: error
+
+      - name: Upload the ramdisk binary with symbols (debugging only)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ramdiskbin-debug
+          path: nb/ramdiskbin.debug
+          if-no-files-found: warn
