@@ -28,7 +28,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          id=$(gh run list -R "$GITHUB_REPOSITORY" --workflow=full.yml \
+          id=$(gh run list -R "$GITHUB_REPOSITORY" --workflow=full.yml --branch main \
                  --status=success --limit 1 --json databaseId -q '.[0].databaseId')
           echo "reusing the ramdisk of full run $id"
           gh run download "$id" -R "$GITHUB_REPOSITORY" -n ramdisk-fs -D rd
