@@ -83,6 +83,25 @@ from the router's own pages. The pages are the shell script
 revision 0x6333) and finds the Wi-Fi chip at once: `10ec:818b`, the
 RTL8192EE, class 0280. There is no pci(4) bus and no Wi-Fi driver yet.
 
+**Open: a userland crash that depends on code layout.** With extra tools
+in the crunched ramdisk binary (grep, head, tail, wc, uname, kill,
+hostname, netstat, tr, libbz2), `sh -c 'echo x >&2'` crashed every time
+on the device, at the same address, whatever the kernel did with the
+caches, the scratchpads or page faults, with good RAM (boot RAM test) and
+even with all user memory uncached.  The same binary runs correctly in
+an emulator (tools/emu_lzma.py's sibling, work/emush.py), and every
+MIPS-I hazard scan of it is clean; small test programs for page-end
+loads, delay slots and link registers all pass on the device.  The
+registers at the crash fit `_strtoimax` returning straight into
+`fixredir`, skipping `number()`.  The Dec 17 program set plus the web
+server does not crash, so that is the current ramdisk; the tools come
+back one at a time, each tested on the device.
+
+Fixed on the way: the switch NIC's transmit stalls (watchdog), and a
+NetBSD/mips bug in cpu_switchto's restartable-atomic-sequence check,
+which read and rewrote the saved RA instead of the PC (only CPUs without
+LL/SC use RAS, so it went unnoticed).
+
 **Boot loader: understood well enough to plan an install.** The flash starts
 with Realtek's "RTL8676 LOADER (LZMA)" V1.0.2 (runs at 0x81e00000). Sending
 `1` on the serial line during its 2-second window opens its console
