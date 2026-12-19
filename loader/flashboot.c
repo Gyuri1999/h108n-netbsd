@@ -17,6 +17,21 @@ void	flashboot_main(void);
 void
 flashboot_main(void)
 {
+	/*
+	 * Scratchpads off, as the stock kernel does first thing: CCTL
+	 * IMEM0OFF (0x20) and DMEM0OFF (0x800), each on a 0->1 edge.
+	 */
+	__asm volatile(
+		".set push\n\t.set noreorder\n\t"
+		"mtc0	$0, $20\n\tnop\n\tnop\n\t"
+		"li	$8, 0x20\n\t"
+		"mtc0	$8, $20\n\tnop\n\tnop\n\t"
+		"mtc0	$0, $20\n\tnop\n\tnop\n\t"
+		"li	$8, 0x800\n\t"
+		"mtc0	$8, $20\n\tnop\n\tnop\n\t"
+		"mtc0	$0, $20\n\tnop\n\tnop\n\t"
+		".set pop"
+		: : : "$8", "memory");
 	WDTCNR = WDT_STOP;
 	swnic_stop();
 
