@@ -28,8 +28,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          id=$(gh run list -R "$GITHUB_REPOSITORY" --workflow=full.yml --branch main \
-                 --status=success --limit 1 --json databaseId -q '.[0].databaseId')
+          # h108n-wifi: pinned to the stable Dec 17 + webui ramdisk on main
+          id=50516431443
           echo "reusing the ramdisk of full run $id"
           gh run download "$id" -R "$GITHUB_REPOSITORY" -n ramdisk-fs -D rd
           ls -la rd
@@ -47,7 +47,7 @@ jobs:
 
       - name: Kernel and loader (ramdisk reused)
         env:
-          BRANCH: h108n-lexra
+          BRANCH: h108n-wifi
           WORK: ${{ github.workspace }}/nb
           FULL: "1"
           REPO: ${{ github.workspace }}
