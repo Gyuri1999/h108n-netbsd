@@ -35,7 +35,7 @@ jobs:
 
       - name: Full build (userland + ramdisk + MD kernel + loader)
         env:
-          BRANCH: h108n-lexra
+          BRANCH: h108n-wifi
           WORK: ${{ github.workspace }}/nb
           FULL: "1"
           REPO: ${{ github.workspace }}
