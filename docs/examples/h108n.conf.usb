@@ -8,6 +8,14 @@ for p in a b c d e f g h; do
 	mknod /var/u/rsd0$p c 8 $i 2>/dev/null
 	i=$((i+1))
 done
+# fsck lives on the stick: mount it read-only, check, then mount read-write.
+if mount -r /var/u/sd0c /mnt 2>/dev/null; then
+	[ -e /lib ] || ln -s /mnt/lib /lib
+	[ -e /libexec/ld.elf_so ] || ln -s /mnt/libexec/ld.elf_so /libexec/ld.elf_so
+	/mnt/sbin/fsck_ffs -p /var/u/rsd0c >/dev/null 2>&1 ||
+	    /mnt/sbin/fsck_ffs -y /var/u/rsd0c >/dev/null 2>&1
+	umount /mnt
+fi
 if mount -o noatime /var/u/sd0c /mnt 2>/dev/null; then
 	[ -e /lib ] || ln -s /mnt/lib /lib
 	[ -e /usr/lib ] || ln -s /mnt/usr/lib /usr/lib
@@ -17,4 +25,5 @@ if mount -o noatime /var/u/sd0c /mnt 2>/dev/null; then
 	PATH=$PATH:$USBPATH; export PATH
 	echo "PATH=\$PATH:$USBPATH; export PATH" >> /root/.profile
 	echo "usb: stick mounted on /mnt, its programs are in PATH"
+	[ -f /mnt/etc/hostapd.conf ] && [ -x /mnt/etc/rc.wifi ] && /mnt/etc/rc.wifi
 fi

@@ -102,6 +102,14 @@ both ld.elf_so paths point into the stick. A boot hook in /etc/h108n.conf
 sd nodes in a small mfs, mounts the stick on /mnt, makes those links and
 puts the stick's programs in PATH for the console and ssh sessions.
 
+**Wi-Fi access point with WPA2 (branch h108n-usbwifi).** hostapd from the
+USB stick, bridged to the LAN, 802.11g. Two driver changes made it usable:
+hardware rate fallback for unicast data (DISDATAFB was set on every frame)
+and CCMP in hardware for pairwise keys (CAM slots 4..31; group keys stay in
+software). A phone went from 2.7 Mb/s (11b, software CCMP, CPU 75-95% busy)
+to 11.8 down / 22.6 up with the CPU about 15% busy. After a flash write the
+loader command `w 0xb800311c 0` resets the board through the watchdog.
+
 **Open: a userland crash that depends on code layout.** With extra tools
 in the crunched ramdisk binary (grep, head, tail, wc, uname, kill,
 hostname, netstat, tr, libbz2), `sh -c 'echo x >&2'` crashed every time
