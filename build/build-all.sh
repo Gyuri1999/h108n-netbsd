@@ -79,6 +79,17 @@ echo ">>> [full] userland distribution with Lexra flags (soft-float)"
     -V MKX11=no -V MKGDB=no -V MKGCCCMDS=no -V MKBINUTILS=no -V MKRUMP=no \
     distribution || echo "(checkflist may fail with these MK* off; everything is built — continuing)"
 
+# Full userland for a USB stick: everything the distribution built, minus
+# headers, tests and docs.  Unpacked on the router onto the stick.
+DD=$(ls -d "$OBJ"/destdir.evbmips* 2>/dev/null | head -1)
+if [ -n "$DD" ] && [ -d "$DD/usr/bin" ]; then
+  ( cd "$DD" && tar --numeric-owner --owner=0 --group=0 -cf "$WORK/userland.tar" \
+      --exclude=./usr/include --exclude=./usr/tests --exclude=./usr/share/doc \
+      --exclude=./usr/share/man --exclude=./usr/share/info --exclude=./usr/share/examples \
+      --exclude='*.a' --exclude='*_p.a' --exclude='*_pic.a' . ) &&
+    ls -l "$WORK/userland.tar"
+fi
+
 echo ">>> [full] ramdisk"
 ( cd etc && "$TOOLS/bin/nbmake-evbmips-eb" obj MAKEDEV )
 ( cd distrib/evbmips/rtl8672ramdisk && "$TOOLS/bin/nbmake-evbmips-eb" obj dependall )
