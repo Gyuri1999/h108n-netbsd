@@ -83,6 +83,16 @@ from the router's own pages. The pages are the shell script
 revision 0x6333) and finds the Wi-Fi chip at once: `10ec:818b`, the
 RTL8192EE, class 0280. There is no pci(4) bus and no Wi-Fi driver yet.
 
+**USB works (h108n-lexra 5adf897a3d11 + disksubr fix).** The RTL8672 has a
+standard little-endian EHCI at 0x18021000 with an OHCI companion at
+0x18020000, both on IRQ 10. They attach through a new byte-swapping bus
+space tag (rtl8672_busle.c). Before the first attach, rtlusb.c enables the
+USB IP and PHYs (system registers 0x30c/0x31c) and programs the USB PHY
+through EHCI INSNREG05 (base + 0xa4) with the vendor values for chip 0x6333.
+A 60 GB stick attaches as sd0 (umass); FFSv2 on the whole disk mounts and
+reads at about 10 MB/s and writes at about 2.4 MB/s. The ramdisk has no sd
+device nodes yet (made by hand: sd is block 8 / char 8).
+
 **Open: a userland crash that depends on code layout.** With extra tools
 in the crunched ramdisk binary (grep, head, tail, wc, uname, kill,
 hostname, netstat, tr, libbz2), `sh -c 'echo x >&2'` crashed every time
