@@ -7,6 +7,13 @@ name: kernel
 
 on:
   workflow_dispatch:
+    inputs:
+      branch:
+        description: NetBSD fork branch to build
+        default: h108n-lexra
+      ramdisk_run:
+        description: full.yml run whose ramdisk to reuse (default is the stable Dec 17 + webui one)
+        default: "50516431443"
 
 permissions:
   contents: read
@@ -28,15 +35,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          id=$(gh run list -R "$GITHUB_REPOSITORY" --workflow=full.yml --branch main \
-                 --status=success --limit 1 --json databaseId -q '.[0].databaseId')
+          id="${{ inputs.ramdisk_run }}"
           echo "reusing the ramdisk of full run $id"
           gh run download "$id" -R "$GITHUB_REPOSITORY" -n ramdisk-fs -D rd
           ls -la rd
 
       - name: Resolve fork branch commit (tools cache key)
         id: fork
-        run: echo "sha=$(git ls-remote https://github.com/Gyuri1999/src.git h108n-lexra | cut -f1)" >> "$GITHUB_OUTPUT"
+        run: echo "sha=$(git ls-remote https://github.com/Gyuri1999/src.git "${{ inputs.branch }}" | cut -f1)" >> "$GITHUB_OUTPUT"
 
       - name: Cache cross toolchain
         uses: actions/cache@v4
@@ -47,7 +53,7 @@ jobs:
 
       - name: Kernel and loader (ramdisk reused)
         env:
-          BRANCH: h108n-lexra
+          BRANCH: ${{ inputs.branch }}
           WORK: ${{ github.workspace }}/nb
           FULL: "1"
           REPO: ${{ github.workspace }}
