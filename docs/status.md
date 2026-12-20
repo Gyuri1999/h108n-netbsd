@@ -93,6 +93,15 @@ A 60 GB stick attaches as sd0 (umass); FFSv2 on the whole disk mounts and
 reads at about 10 MB/s and writes at about 2.4 MB/s. The ramdisk has no sd
 device nodes yet (made by hand: sd is block 8 / char 8).
 
+**Full userland from a USB stick.** The full build now publishes the whole
+Lexra userland as an artifact (`userland`, about 225 MB, no headers, docs or
+tests). Unpacked onto an FFS stick (`ssh root@router 'cd /mnt && pax -r -pe'
+< userland.tar`), it runs from the ramdisk system once /lib, /usr/lib and
+both ld.elf_so paths point into the stick. A boot hook in /etc/h108n.conf
+(example: docs/examples/h108n.conf.usb; kept in flash by saveconf) makes the
+sd nodes in a small mfs, mounts the stick on /mnt, makes those links and
+puts the stick's programs in PATH for the console and ssh sessions.
+
 **Open: a userland crash that depends on code layout.** With extra tools
 in the crunched ramdisk binary (grep, head, tail, wc, uname, kill,
 hostname, netstat, tr, libbz2), `sh -c 'echo x >&2'` crashed every time

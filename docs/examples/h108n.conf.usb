@@ -1,0 +1,20 @@
+# /etc/h108n.conf: sourced by /.profile at boot (kept in flash by saveconf).
+# USB stick with the full NetBSD userland, mounted on /mnt.
+mkdir -p /var/u
+mount_mfs -s 256 swap /var/u 2>/dev/null
+i=0
+for p in a b c d e f g h; do
+	mknod /var/u/sd0$p b 8 $i 2>/dev/null
+	mknod /var/u/rsd0$p c 8 $i 2>/dev/null
+	i=$((i+1))
+done
+if mount -o noatime /var/u/sd0c /mnt 2>/dev/null; then
+	[ -e /lib ] || ln -s /mnt/lib /lib
+	[ -e /usr/lib ] || ln -s /mnt/usr/lib /usr/lib
+	[ -e /libexec/ld.elf_so ] || ln -s /mnt/libexec/ld.elf_so /libexec/ld.elf_so
+	[ -e /usr/libexec/ld.elf_so ] || ln -s /mnt/usr/libexec/ld.elf_so /usr/libexec/ld.elf_so
+	USBPATH=/mnt/usr/sbin:/mnt/usr/bin:/mnt/sbin:/mnt/bin
+	PATH=$PATH:$USBPATH; export PATH
+	echo "PATH=\$PATH:$USBPATH; export PATH" >> /root/.profile
+	echo "usb: stick mounted on /mnt, its programs are in PATH"
+fi
