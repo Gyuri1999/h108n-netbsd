@@ -57,6 +57,7 @@ head_() {
 <button class=theme title="Light / dark" onclick="const t=document.documentElement.dataset.theme=='light'?'dark':'light';document.documentElement.dataset.theme=localStorage.theme=t">&#9680;</button><nav>
 <a href=/ $([ "$2" = dash ] && echo class=on)>Dashboard</a>
 <a href=/history $([ "$2" = history ] && echo class=on)>History</a>
+<a href=/map $([ "$2" = map ] && echo class=on)>Map</a>
 <a href=/clients $([ "$2" = clients ] && echo class=on)>Devices</a>
 <a href=/internet $([ "$2" = internet ] && echo class=on)>Internet</a>
 <a href=/wifi $([ "$2" = wifi ] && echo class=on)>Wi-Fi</a>
@@ -111,17 +112,10 @@ apply_later() {
 }
 
 # ---- JSON for the dashboard -------------------------------------------
-page_api() {
-	set -- $(sysctl -n kern.cp_time | tr -c '0-9' ' ')
-	cpu="$1,$2,$3,$4,$5"
-	now=$(date +%s)
-	up=$(cat $R/boot 2>/dev/null)
-	mem=$(vmstat -s | awk '
-	    /bytes per page/ {ps=$1} /pages managed/ {m=$1}
-	    /pages free$/ {f=$1} END {printf "%d,%d", m*ps, f*ps}')
-	swap=$(swapctl -lk 2>/dev/null | awk 'NR>1 {t+=$2; u+=$3} END {printf "%d,%d", t*1024, u*1024}')
-	nets=$(netstat -ibn | awk '$3 ~ /^<Link/ && ($1=="rtsw0" || $1=="rtwe0" || $1=="rtwu0") {
-	    printf "%s\"%s\":[%s,%s]", n++ ? "," : "", $1, $(NF-1), $NF }')
+# The slow part (several programs) is kept for 10 s in $R/api.slow; the
+# fast part comes from h108nstat ($R/stats, every 2 s).  Without
+# h108nstat everything is measured here, as before.
+api_slow() {
 	sta=$(wlanctl rtwe0 2>/dev/null | awk '/assoc-id/ && $2 != 0 {n++} END {print n+0}')
 	leases=$(awk '/^lease/ {ip=$2} /binding state active/ {a[ip]=1}
 	    END {print length(a)}' /tmp/dhcpd.leases 2>/dev/null)
@@ -129,66 +123,183 @@ page_api() {
 	    $1=="total.num.queries" {q=$2} $1=="num.answer.rcode.NXDOMAIN" {b=$2}
 	    END {printf "%d,%d", q, b}')
 	gw=$(route -n get default 2>/dev/null | awk '/gateway:/ {print $2}')
-	cat <<EOF
-{"now":$now,"boot":${up:-0},"cpu":[$cpu],"mem":[$mem],"swap":[${swap:-0,0}],
-"net":{$nets},"stations":${sta:-0},"leases":${leases:-0},"dns":[${dns:-0,0}],
-"uplink":"$UPLINK","gateway":"$gw","ssid":"$(esc "$AP_SSID")"}
+	set -- $(cat $R/uplink 2>/dev/null)
+	# names: ip -> name (DHCP and fixed), mac -> name (fixed)
+	names=$(devnames | awk '{ n = $2; gsub(/[^A-Za-z0-9._-]/, "", n); if (n != "") printf "%s\"%s\":\"%s\"", c++ ? "," : "", $1, n }')
+	macs=$([ -f $D/static ] && awk 'NF >= 3 { n = $3; gsub(/[^A-Za-z0-9._-]/, "", n); printf "%s\"%s\":\"%s\"", c++ ? "," : "", $1, n }' $D/static)
+	printf '"stations":%s,"leases":%s,"dns":[%s],"uplink":"%s","upif":"%s","gateway":"%s","ssid":"%s","names":{%s},"macs":{%s}' \
+	    "${sta:-0}" "${leases:-0}" "${dns:-0,0}" "$UPLINK" "$1" "$gw" "$(esc "$AP_SSID" | tr -d '"\\')" "$names" "$macs"
+}
+
+page_api() {
+	read -r up < $R/boot 2>/dev/null
+	if [ -s $R/stats ] && read -r st < $R/stats; then
+		n=${st#\"now\":}; n=${n%%,*}
+		slow=
+		if [ -f $R/api.slow ] && read -r t slow < $R/api.slow; then
+			[ $(( n - t )) -lt 10 ] 2>/dev/null || slow=
+		fi
+		if [ -z "$slow" ]; then
+			slow=$(api_slow)
+			echo "$n $slow" > $R/api.slow.$$ && mv $R/api.slow.$$ $R/api.slow
+		fi
+		echo "{$st,$slow,\"boot\":${up:-0}}"
+		return
+	fi
+	set -- $(sysctl -n kern.cp_time | tr -c '0-9' ' ')
+	cpu="$1,$2,$3,$4,$5"
+	now=$(date +%s)
+	mem=$(vmstat -s | awk '
+	    /bytes per page/ {ps=$1} /pages managed/ {m=$1}
+	    /pages free$/ {f=$1} END {printf "%d,%d", m*ps, f*ps}')
+	swap=$(swapctl -lk 2>/dev/null | awk 'NR>1 {t+=$2; u+=$3} END {printf "%d,%d", t*1024, u*1024}')
+	nets=$(netstat -ibn | awk '$3 ~ /^<Link/ && ($1=="rtsw0" || $1=="rtwe0" || $1=="rtwu0" || $1=="rtsw1") {
+	    printf "%s\"%s\":[%s,%s]", n++ ? "," : "", $1, $(NF-1), $NF }')
+	echo "{\"now\":$now,\"boot\":${up:-0},\"cpu\":[$cpu],\"mem\":[$mem],\"swap\":[${swap:-0,0}],\"net\":{$nets},\"hosts\":[],$(api_slow)}"
+}
+
+# Shared JavaScript of the live pages: poll /api every 2 s, keep rates.
+#   live(fn): fn(j, prev, dt) after every answer
+#   rate(j, prev, dt, key...) helpers, bits(), bytes(), tween()
+live_js() {
+	cat <<'EOF'
+<script>
+const $=id=>document.getElementById(id);
+function bits(b){const u=['bit/s','kbit/s','Mbit/s','Gbit/s'];let i=0;while(b>=1000&&i<3){b/=1000;i++}return b.toFixed(b<10&&i?1:0)+' '+u[i]}
+function bytes(b){const u=['B','KB','MB','GB','TB'];let i=0;while(b>=1024&&i<4){b/=1024;i++}return b.toFixed(i>1?1:0)+' '+u[i]}
+function dur(s){const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return (d?d+'d ':'')+h+'h '+m+'m'}
+function esc(s){return String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')}
+/* numbers that roll to their new value */
+function tween(el,to,fmt){if(!el)return;const from=el._v??to,t0=performance.now();el._v=to;
+ if(from===to||matchMedia('(prefers-reduced-motion:reduce)').matches){el.textContent=fmt(to);return}
+ cancelAnimationFrame(el._raf);const step=t=>{const k=Math.min(1,(t-t0)/700),e=1-Math.pow(1-k,3);
+  el.textContent=fmt(from+(to-from)*e);if(k<1)el._raf=requestAnimationFrame(step)};el._raf=requestAnimationFrame(step)}
+/* per device: name, connection and rates from two answers */
+function devices(j,p,dt){const prev={};if(p)for(const h of p.hosts||[])prev[h[0]]=h;
+ return (j.hosts||[]).map(h=>{const o=prev[h[0]],rx=o?Math.max(0,(h[3]-o[3])*8/dt):0,tx=o?Math.max(0,(h[4]-o[4])*8/dt):0;
+  return {ip:h[0],mac:h[1],ifn:h[2],wifi:h[2]!='rtsw0',name:(j.macs||{})[h[1]]||(j.names||{})[h[0]]||'',rx,tx,trx:h[3],ttx:h[4],seen:h[5],age:j.now-h[5]}})}
+function icon(d){const n=d.name.toLowerCase();
+ if(/iphone|android|galaxy|pixel|phone|redmi|xiaomi|oneplus|huawei/.test(n))return '📱';
+ if(/ipad|tab/.test(n))return '📲';if(/tv|chromecast|roku|fire/.test(n))return '📺';
+ if(/mac|book|laptop|pc|desktop|win/.test(n))return '💻';if(/print/.test(n))return '🖨️';
+ if(/ha|home|esp|shelly|tasmota|sonoff|plug|cam/.test(n))return '🏠';return d.wifi?'📶':'🔌'}
+function live(fn){let last=null,busy=false;
+ async function tick(){if(busy||document.hidden)return;busy=true;let j;
+  try{j=await (await fetch('/api',{cache:'no-store'})).json()}catch(e){busy=false;document.body.classList.add('offline');return}
+  document.body.classList.remove('offline');const dt=last?(j.now-last.now)||2:2;fn(j,last,dt);last=j;busy=false}
+ tick();setInterval(tick,2000);document.addEventListener('visibilitychange',tick)}
+</script>
 EOF
 }
 
 page_dash() {
 	head_ Dashboard dash
 	cat <<'EOF'
-<section class=cards>
-<div class=card><span>Internet</span><b id=c-inet>&hellip;</b><small id=c-gw></small></div>
-<div class=card><span>Uptime</span><b id=c-up>&hellip;</b><small>since boot</small></div>
-<div class=card><span>Wi-Fi devices</span><b id=c-sta>&hellip;</b><small id=c-ssid></small></div>
+<svg style="position:absolute;width:0;height:0;border:0"><defs>
+<linearGradient id=grx x1=0 y1=0 x2=0 y2=1><stop offset=0 stop-color="var(--rx)" stop-opacity=.45 /><stop offset=1 stop-color="var(--rx)" stop-opacity=0 /></linearGradient>
+<linearGradient id=gtx x1=0 y1=0 x2=0 y2=1><stop offset=0 stop-color="var(--tx)" stop-opacity=.35 /><stop offset=1 stop-color="var(--tx)" stop-opacity=0 /></linearGradient>
+<linearGradient id=gcpu x1=0 y1=0 x2=0 y2=1><stop offset=0 stop-color="var(--cpu)" stop-opacity=.45 /><stop offset=1 stop-color="var(--cpu)" stop-opacity=0 /></linearGradient>
+</defs></svg>
+<section class="cards live">
+<div class=card><span><i class=pulse id=p-inet></i>Internet</span><b id=c-inet>&hellip;</b><small id=c-gw></small></div>
+<div class=card><span>Now</span><b class=rates><em class=rx>&darr; <i id=c-down>0</i></em><em class=tx>&uarr; <i id=c-upl>0</i></em></b><small>internet, per second</small></div>
+<div class=card><span>Devices online</span><b id=c-dev>&hellip;</b><small id=c-ssid></small></div>
 <div class=card><span>Ads blocked</span><b id=c-ads>&hellip;</b><small id=c-dns></small></div>
+<div class=card><span>Uptime</span><b id=c-up>&hellip;</b><small>since boot</small></div>
 </section>
-<section class=charts>
+<section class="charts dash">
+<div class="chart wide"><h2>Internet <em id=l-inet></em></h2><svg id=g-inet viewBox="0 0 300 100" preserveAspectRatio=none></svg></div>
+<div class="chart wide"><h2>Top devices now <a class=more href=/map>network map &rarr;</a></h2><div id=top class=top><p class=note>Waiting for traffic&hellip;</p></div></div>
 <div class=chart><h2>Processor <em id=l-cpu></em></h2><svg id=g-cpu viewBox="0 0 300 100" preserveAspectRatio=none></svg></div>
-<div class=chart><h2>Memory <em id=l-mem></em></h2><div class=bar><i id=b-mem></i></div>
-<p class=note id=t-mem></p><div class=bar><i id=b-swap class=alt></i></div><p class=note id=t-swap></p></div>
-<div class=chart><h2>Wi-Fi traffic <em id=l-wi></em></h2><svg id=g-wi viewBox="0 0 300 100" preserveAspectRatio=none></svg></div>
-<div class=chart><h2>LAN traffic <em id=l-lan></em></h2><svg id=g-lan viewBox="0 0 300 100" preserveAspectRatio=none></svg></div>
-<div class=chart id=c-usb hidden><h2>USB Wi-Fi (internet) <em id=l-usb></em></h2><svg id=g-usb viewBox="0 0 300 100" preserveAspectRatio=none></svg></div>
+<div class=chart><h2>Memory <em id=l-mem></em></h2><div class=ring><svg viewBox="0 0 120 120" class=donut><circle class=db cx=60 cy=60 r=50 /><circle id=d-mem class=df cx=60 cy=60 r=50 /><circle class=db cx=60 cy=60 r=38 /><circle id=d-swap class="df alt" cx=60 cy=60 r=38 /></svg>
+<div><p><i class=sw></i> RAM <b id=t-mem></b></p><p><i class="sw alt"></i> swap on the USB stick <b id=t-swap></b></p></div></div></div>
+<div class=chart><h2>Wi-Fi <em id=l-wi></em></h2><svg id=g-wi viewBox="0 0 300 100" preserveAspectRatio=none></svg></div>
+<div class=chart><h2>LAN ports <em id=l-lan></em></h2><svg id=g-lan viewBox="0 0 300 100" preserveAspectRatio=none></svg></div>
 </section>
-<p class=legend><i class=rx></i> received <i class=tx></i> sent &middot; last 4 minutes, every 2 s</p>
+<p class=legend><i class=rx></i> download <i class=tx></i> upload &middot; last 4 minutes, live every 2 s</p>
+EOF
+	live_js
+	cat <<'EOF'
 <script>
-const N=120, H={cpu:[],wirx:[],witx:[],lanrx:[],lantx:[],usbrx:[],usbtx:[]}; let last=null;
-const $=id=>document.getElementById(id);
-function bits(b){const u=['bit/s','kbit/s','Mbit/s'];let i=0;while(b>=1000&&i<2){b/=1000;i++}return b.toFixed(b<10&&i?1:0)+' '+u[i]}
-function bytes(b){const u=['B','KB','MB','GB'];let i=0;while(b>=1024&&i<3){b/=1024;i++}return b.toFixed(i>1?1:0)+' '+u[i]}
-function dur(s){const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return (d?d+'d ':'')+h+'h '+m+'m'}
-function push(a,v){a.push(v);if(a.length>N)a.shift()}
-function draw(id,series,max){const s=$(id);let m=max||Math.max(1,...series.flatMap(x=>x.d));
- s.innerHTML=series.map(x=>{const p=x.d.map((v,i)=>(300*(i+N-x.d.length)/(N-1)).toFixed(1)+','+(98-96*v/m).toFixed(1)).join(' ');
- return p?`<polyline class=${x.c} points="${p}"/>`:''}).join('')+`<text x=3 y=11>${x.top?x.top(m):''}</text>`}
-async function tick(){
- let j; try{j=await (await fetch('/api',{cache:'no-store'})).json()}catch(e){$('c-inet').textContent='no answer';return}
- if(last){const dt=j.now-last.now||2;
-  const c=j.cpu.map((v,i)=>v-last.cpu[i]), tot=c.reduce((a,b)=>a+b,0)||1, busy=100*(tot-c[4])/tot;
-  push(H.cpu,busy); $('l-cpu').textContent=busy.toFixed(0)+'%';
-  $('c-usb').hidden=!j.net.rtwu0;
-  for(const [k,n] of [['wi','rtwe0'],['lan','rtsw0'],['usb','rtwu0']]){const a=j.net[n],b=last.net[n]; if(!a||!b)continue;
-   const rx=Math.max(0,(a[0]-b[0])*8/dt), tx=Math.max(0,(a[1]-b[1])*8/dt);
-   push(H[k+'rx'],rx); push(H[k+'tx'],tx); $('l-'+k).textContent='↓ '+bits(rx)+'  ↑ '+bits(tx)}
-  draw('g-cpu',[{d:H.cpu,c:'cpu',top:()=> '100%'}],100);
-  draw('g-wi',[{d:H.wirx,c:'rx'},{d:H.witx,c:'tx',top:bits}]);
-  draw('g-lan',[{d:H.lanrx,c:'rx'},{d:H.lantx,c:'tx',top:bits}]);
-  if(j.net.rtwu0)draw('g-usb',[{d:H.usbrx,c:'rx'},{d:H.usbtx,c:'tx',top:bits}]);
+const N=120,DX=300/(N-1),H={cpu:[],inetrx:[],inettx:[],wirx:[],witx:[],lanrx:[],lantx:[]},M={};
+function push(a,v){a.push(v);if(a.length>N+1)a.shift()}
+/* area chart that slides left by one step over the 2 s until the next sample */
+function draw(id,series,max,top){const s=$(id);if(!s)return;
+ let m=max||Math.max(1,...series.flatMap(x=>x.d));if(!max){M[id]=Math.max(m,(M[id]||m)*.92);m=M[id]}
+ const pts=d=>d.map((v,i)=>[(300+DX)-(d.length-1-i)*DX,98-94*Math.min(v,m)/m]);
+ let g='';for(const x of series){const p=pts(x.d);if(p.length<2)continue;
+  const line=p.map((q,i)=>(i?'L':'M')+q[0].toFixed(1)+','+q[1].toFixed(1)).join('');
+  g+=`<path class="area" style="fill:url(#g${x.c})" d="${line}L${p[p.length-1][0].toFixed(1)},100L${p[0][0].toFixed(1)},100Z"/><path class=${x.c} d="${line}"/>`}
+ s.innerHTML=`<g class=slide>${g}</g>`;let sc=s.parentNode.querySelector('.scale');if(!sc){sc=document.createElement('small');sc.className='scale';s.after(sc)}sc.textContent=top?top(m):'';
+ const k=s.firstChild;k.style.transform='translateX(0)';requestAnimationFrame(()=>requestAnimationFrame(()=>{k.style.transition='transform 2s linear';k.style.transform=`translateX(${-DX}px)`}))}
+function rates(j,p,dt,n){const a=j.net[n],b=p&&p.net[n];if(!a||!b)return null;return [Math.max(0,(a[0]-b[0])*8/dt),Math.max(0,(a[1]-b[1])*8/dt)]}
+const ring=(el,f)=>{const c=2*Math.PI*el.r.baseVal.value;el.style.strokeDasharray=c;el.style.strokeDashoffset=c*(1-Math.min(1,f))};
+live((j,p,dt)=>{
+ if(p){const c=j.cpu.map((v,i)=>v-p.cpu[i]),tot=c.reduce((a,b)=>a+b,0)||1,busy=100*(tot-c[4])/tot;
+  push(H.cpu,busy);tween($('l-cpu'),busy,v=>v.toFixed(0)+'%');
+  /* the internet side: the uplink's own counters (rx = download) */
+  const u=rates(j,p,dt,j.upif);
+  if(u){push(H.inetrx,u[0]);push(H.inettx,u[1]);tween($('c-down'),u[0],bits);tween($('c-upl'),u[1],bits);$('l-inet').textContent='↓ '+bits(u[0])+'  ↑ '+bits(u[1])}
+  /* LAN side: what the router sends to the devices is their download */
+  for(const [k,n] of [['wi','rtwe0'],['lan','rtsw0']]){const r=rates(j,p,dt,n);if(!r)continue;
+   push(H[k+'rx'],r[1]);push(H[k+'tx'],r[0]);$('l-'+k).textContent='↓ '+bits(r[1])+'  ↑ '+bits(r[0])}
+  draw('g-cpu',[{d:H.cpu,c:'cpu'}],100,()=>'100%');
+  draw('g-inet',[{d:H.inetrx,c:'rx'},{d:H.inettx,c:'tx'}],0,bits);
+  draw('g-wi',[{d:H.wirx,c:'rx'},{d:H.witx,c:'tx'}],0,bits);
+  draw('g-lan',[{d:H.lanrx,c:'rx'},{d:H.lantx,c:'tx'}],0,bits);
+  const ds=devices(j,p,dt),on=ds.filter(d=>d.age<120);tween($('c-dev'),on.length,v=>Math.round(v));
+  const top=ds.filter(d=>d.rx+d.tx>0).sort((a,b)=>(b.rx+b.tx)-(a.rx+a.tx)).slice(0,6),mx=Math.max(1,...top.map(d=>d.rx+d.tx));
+  $('top').innerHTML=top.length?top.map(d=>`<div class=trow><span class=ic>${icon(d)}</span><span class=nm>${esc(d.name||d.ip)}<small>${d.ip} · ${d.wifi?'Wi-Fi':'cable'}</small></span><span class=v><em class=rx>↓ ${bits(d.rx)}</em><em class=tx>↑ ${bits(d.tx)}</em></span><i class=tb><b class=rx style="width:${100*d.rx/mx}%"></b><b class=tx style="width:${100*d.tx/mx}%"></b></i></div>`).join(''):'<p class=note>No traffic right now.</p>';
  }
- last=j;
- $('c-inet').textContent=j.gateway?'Connected':'No route'; $('c-inet').className=j.gateway?'ok':'err';
- $('c-gw').textContent=(j.uplink=='wifi'?'via Wi-Fi':'via LAN')+(j.gateway?' → '+j.gateway:'');
+ const ok=!!j.gateway;$('c-inet').textContent=ok?'Connected':'No route';$('c-inet').className=ok?'ok':'err';$('p-inet').className='pulse '+(ok?'ok':'err');
+ $('c-gw').textContent=(j.uplink=='wifi'?'via Wi-Fi':j.uplink=='port'?'via a LAN port':'via LAN')+(j.gateway?' → '+j.gateway:'');
  $('c-up').textContent=dur(j.now-j.boot);
- $('c-sta').textContent=j.stations; $('c-ssid').textContent=j.uplink=='wifi'?'client mode':j.ssid+' · '+j.leases+' leases';
- $('c-ads').textContent=j.dns[1].toLocaleString(); $('c-dns').textContent='of '+j.dns[0].toLocaleString()+' DNS queries';
- const used=j.mem[0]-j.mem[1]; $('b-mem').style.width=(100*used/j.mem[0])+'%';
- $('l-mem').textContent=(100*used/j.mem[0]).toFixed(0)+'%'; $('t-mem').textContent=bytes(used)+' of '+bytes(j.mem[0])+' in use';
- $('b-swap').style.width=j.swap[0]?(100*j.swap[1]/j.swap[0])+'%':'0'; $('t-swap').textContent='swap on the USB stick: '+bytes(j.swap[1])+' of '+bytes(j.swap[0]);
+ $('c-ssid').textContent=j.stations+' on Wi-Fi '+j.ssid+' · '+j.leases+' leases';
+ tween($('c-ads'),j.dns[1],v=>Math.round(v).toLocaleString());$('c-dns').textContent='of '+j.dns[0].toLocaleString()+' DNS queries';
+ const used=j.mem[0]-j.mem[1];ring($('d-mem'),used/j.mem[0]);ring($('d-swap'),j.swap[0]?j.swap[1]/j.swap[0]:0);
+ tween($('l-mem'),100*used/j.mem[0],v=>v.toFixed(0)+'%');$('t-mem').textContent=bytes(used)+' of '+bytes(j.mem[0]);
+ $('t-swap').textContent=bytes(j.swap[1])+' of '+bytes(j.swap[0]);
+});
+</script>
+EOF
+	foot
 }
-tick(); setInterval(tick,2000);
+
+# ---- network map: internet -> router -> devices, live ------------------
+page_map() {
+	head_ 'Network map' map
+	cat <<'EOF'
+<h1>Network map <small class=note id=m-note></small></h1>
+<div class=mapwrap><svg id=map viewBox="0 0 1000 400" preserveAspectRatio="xMidYMin meet"></svg></div>
+<p class=legend>Lines move with the traffic: faster and thicker = more. Devices seen in the last 5 minutes; click one for its settings.</p>
+EOF
+	live_js
+	cat <<'EOF'
+<script>
+const ROW=58;
+function curve(x1,y1,x2,y2){const m=(x1+x2)/2;return `M${x1},${y1}C${m},${y1} ${m},${y2} ${x2},${y2}`}
+function wire(d,r,cls){const t=r>0?Math.min(7,1.2+Math.log10(1+r/1e3)*1.6):1.2,sp=r>0?Math.max(.25,2.4-Math.log10(1+r/1e3)*.55):0;
+ return `<path class="wire ${cls}" d="${d}" style="stroke-width:${t.toFixed(1)}"/>`+(r>0?`<path class="flow ${cls}" d="${d}" style="stroke-width:${t.toFixed(1)};animation-duration:${sp.toFixed(2)}s;animation-delay:-${(performance.now()/1000%sp).toFixed(2)}s"/>`:'')}
+function node(x,y,ico,title,sub,cls,href){const a=href?`<a href="${href}">`:'<g>',z=href?'</a>':'</g>',c=/\bc\b/.test(cls||'');
+ return `${a}<g class="node ${cls||''}" transform="translate(${x},${y})"><circle r=24 /><text class=ico y=8>${ico}</text>
+ <text class=t x=${c?0:34} y=${c?44:-3}>${esc(title)}</text><text class=s x=${c?0:34} y=${c?61:15}>${esc(sub)}</text></g>${z}`}
+live((j,p,dt)=>{
+ const ds=devices(j,p,dt).filter(d=>d.age<300).sort((a,b)=>(a.wifi-b.wifi)||(a.ip.split('.').map(Number)[3]-b.ip.split('.').map(Number)[3]));
+ const groups=[['cable','LAN ports','🔌',ds.filter(d=>!d.wifi)],['wifi','Wi-Fi '+(j.ssid||''),'📶',ds.filter(d=>d.wifi)]].filter(g=>g[3].length);
+ const rows=Math.max(3,ds.length+groups.length*.9),H=Math.max(300,rows*ROW+40),cy=H/2;$('map').setAttribute('viewBox',`0 0 1000 ${H}`);
+ let up=[0,0];if(p&&j.net[j.upif]&&p.net[j.upif]){const a=j.net[j.upif],b=p.net[j.upif];up=[Math.max(0,(a[0]-b[0])*8/dt),Math.max(0,(a[1]-b[1])*8/dt)]}
+ let cpu=0;if(p){const c=j.cpu.map((v,i)=>v-p.cpu[i]),t=c.reduce((a,b)=>a+b,0)||1;cpu=100*(t-c[4])/t}
+ let w='',n='',y=20+ROW/2;
+ for(const [k,title,ico,list] of groups){
+  const gy=y+(list.length-1)*ROW/2,gr=list.reduce((s,d)=>s+d.rx+d.tx,0);
+  w+=wire(curve(324,cy,516,gy),gr,'rx');n+=node(540,gy,ico,title,list.length+(list.length==1?' device':' devices')+(gr?' · '+bits(gr):''),'c grp');
+  for(const d of list){w+=wire(curve(564,gy,760,y),d.rx+d.tx,d.rx>=d.tx?'rx':'tx');
+   n+=node(760,y,icon(d),d.name||d.ip,d.rx+d.tx>0?'↓ '+bits(d.rx)+'  ↑ '+bits(d.tx):d.ip+(d.age>60?' · idle':''),d.rx+d.tx>0?'busy':'','/clients');y+=ROW}
+  y+=ROW*.9}
+ w=wire(curve(114,cy,276,cy),up[0]+up[1],'rx')+w;
+ n=node(90,cy,'🌍','Internet',j.gateway?'↓ '+bits(up[0])+'  ↑ '+bits(up[1]):'no route',j.gateway?'c':'c down')+node(300,cy,'📡','H108N','CPU '+cpu.toFixed(0)+'%','c router','/')+n;
+ $('map').innerHTML=w+n;$('m-note').textContent=ds.length+' devices';
+});
 </script>
 EOF
 	foot
@@ -820,6 +931,27 @@ page_clients() {
 	if [ -n "$new" ]; then
 		echo "<p class='note ok'>New in the last 24 hours: $(echo "$new" | webui -e | awk '{printf "%s<b>%s</b> <code>%s</code>", (NR > 1 ? ", " : ""), $2, $1}')</p>"
 	fi
+	cat <<'EOF'
+<h2>Traffic now <em class=note id=tr-note>totals since the router started</em></h2>
+<div class=tablewrap><table class=traffic><thead><tr><th>Device<th>Connection<th>Download<th>Upload<th>Last 2 minutes<th>Total &darr; / &uarr;</thead>
+<tbody id=traffic><tr><td colspan=6 class=mute>Measuring&hellip;</tbody></table></div>
+EOF
+	live_js
+	cat <<'EOF'
+<script>
+const SP={},SN=60;
+live((j,p,dt)=>{if(!j.hosts){return}
+ const ds=devices(j,p,dt).filter(d=>d.age<3600).sort((a,b)=>(b.rx+b.tx)-(a.rx+a.tx)||(b.trx+b.ttx)-(a.trx+a.ttx));
+ if(!ds.length){$('traffic').innerHTML='<tr><td colspan=6 class=mute>No devices seen yet.';return}
+ $('traffic').innerHTML=ds.map(d=>{const s=SP[d.ip]=SP[d.ip]||[];if(p){s.push(d.rx+d.tx);if(s.length>SN)s.shift()}
+  const m=Math.max(1,...s),pts=s.map((v,i)=>(100*(i+SN-s.length)/(SN-1)).toFixed(1)+','+(19-18*v/m).toFixed(1)).join(' ');
+  return `<tr class="${d.rx+d.tx>0?'busy':''}"><td><span class=ic>${icon(d)}</span> ${esc(d.name||'–')}<br><small class=mute>${d.ip} · <code>${d.mac}</code></small>
+  <td>${d.wifi?'Wi-Fi':'cable'}${d.age>60?'<br><small class=mute>idle '+Math.round(d.age/60)+' min</small>':''}
+  <td class=rx>${bits(d.rx)}<td class=tx>${bits(d.tx)}
+  <td><svg class=spark viewBox="0 0 100 20" preserveAspectRatio=none><polyline points="${pts}"/></svg>
+  <td>${bytes(d.trx)} / ${bytes(d.ttx)}`}).join('')});
+</script>
+EOF
 	echo '<h2>Addresses handed out (DHCP)</h2>'
 	echo '<table><tr><th>Name<th>Address<th>Hardware address<th>Lease ends<th>'
 	awk -v sf=$S '
@@ -1510,6 +1642,7 @@ EOF
 case "$PAGE" in
 ''|dash)	page_dash ;;
 api)		page_api ;;
+map)		page_map ;;
 history)	page_history ;;
 hist-h)		page_histdata h ;;
 hist-d)		page_histdata d ;;

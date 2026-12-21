@@ -125,3 +125,56 @@ label.button { display:inline-block; font-weight:600; padding:.5em 1.2em; border
 .drop { border:2px dashed transparent; border-radius:12px; transition:border-color .2s } .drop.on { border-color:var(--acc) }
 table.files td:first-child a { text-decoration:none; color:var(--fg) } table.files td:first-child a:hover { color:var(--acc) }
 table.files th { width:auto }
+/* live dashboard */
+.cards.live { grid-template-columns:repeat(auto-fit,minmax(11em,1fr)) }
+.card { transition:transform .2s, border-color .2s } .card:hover { transform:translateY(-2px); border-color:var(--acc) }
+.card b.rates { display:flex; flex-direction:column; font-size:1.05em; gap:.1em } .card b.rates em { font-style:normal }
+.card b.rates i { font-style:normal; font-variant-numeric:tabular-nums }
+.card b, h2 em { font-variant-numeric:tabular-nums }
+em.rx, td.rx { color:var(--rx); font-style:normal } em.tx, td.tx { color:var(--tx); font-style:normal }
+i.pulse { display:inline-block; width:.55em; height:.55em; border-radius:50%; margin-right:.45em; background:var(--mute); vertical-align:middle }
+i.pulse.ok { background:var(--ok); animation:pulse 2s infinite } i.pulse.err { background:var(--err) }
+@keyframes pulse { 0% { box-shadow:0 0 0 0 rgba(63,185,80,.6) } 70% { box-shadow:0 0 0 .6em rgba(63,185,80,0) } 100% { box-shadow:0 0 0 0 rgba(63,185,80,0) } }
+.chart.wide { grid-column:span 2 } @media (max-width:34em) { .chart.wide { grid-column:auto } }
+.chart a.more { float:right; font-weight:500; text-decoration:none; font-size:.95em }
+path.area { stroke:none } svg g.slide { will-change:transform }
+.chart svg { overflow:hidden }
+.top { display:grid; gap:.55em }
+.trow { display:grid; grid-template-columns:1.8em 1fr auto; grid-template-rows:auto 4px; column-gap:.5em; align-items:center }
+.trow .ic { grid-row:span 2; font-size:1.2em; text-align:center } .trow .nm { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.trow .nm small { color:var(--mute); margin-left:.5em; font-size:.75em } .trow .v { display:flex; gap:.8em; font-size:.85em; font-variant-numeric:tabular-nums }
+.trow i.tb { grid-column:2 / 4; display:flex; height:4px; background:var(--bg); border-radius:2px; overflow:hidden }
+.trow i.tb b { display:block; height:100%; transition:width .8s ease } .trow i.tb b.rx { background:var(--rx) } .trow i.tb b.tx { background:var(--tx) }
+@keyframes fadein { from { opacity:0; transform:translateY(4px) } }
+.ring { display:flex; align-items:center; gap:1.2em; padding:.4em 0 }
+svg.donut { width:7.5em; height:7.5em; flex:none; background:none; border:0; transform:rotate(-90deg) }
+svg.donut circle { fill:none; stroke-width:9 } svg.donut .db { stroke:var(--line) }
+svg.donut .df { stroke:var(--acc); stroke-linecap:round; transition:stroke-dashoffset .9s ease } svg.donut .df.alt { stroke:var(--tx) }
+.ring p { margin:.3em 0; color:var(--mute) } .ring p b { display:block; color:var(--fg); font-weight:600 }
+i.sw { display:inline-block; width:.7em; height:.7em; border-radius:2px; background:var(--acc); margin-right:.3em } i.sw.alt { background:var(--tx) }
+body.offline main::before { content:"The router does not answer. Trying again…"; display:block; padding:.6em 1em; margin-bottom:1em;
+  border-radius:8px; background:var(--err); color:#fff }
+/* network map */
+.mapwrap { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:.5em; overflow-x:auto }
+svg#map { height:auto; min-width:46em; background:none; border:0 }
+#map .wire { fill:none; stroke:var(--line); stroke-linecap:round; vector-effect:none; transition:stroke-width .6s }
+#map .flow { fill:none; stroke-dasharray:2 14; stroke-linecap:round; animation:flow 1s linear infinite; vector-effect:none }
+#map .flow.rx { stroke:var(--rx) } #map .flow.tx { stroke:var(--tx) }
+@keyframes flow { to { stroke-dashoffset:-16 } }
+#map .node circle { fill:var(--bg); stroke:var(--line); stroke-width:2; transition:stroke .3s }
+#map .node.busy circle { stroke:var(--rx); filter:drop-shadow(0 0 5px var(--rx)) }
+#map .node.router circle { stroke:var(--acc); stroke-width:3 } #map .node.down circle { stroke:var(--err) }
+#map .node.grp circle { stroke:var(--mute) }
+#map .node text { fill:var(--fg); font-size:15px } #map .node text.s { fill:var(--mute); font-size:12px; font-variant-numeric:tabular-nums }
+#map .node text.ico { font-size:22px; text-anchor:middle } #map .node.c text { text-anchor:middle }
+#map a .node:hover circle { stroke:var(--acc) } #map a { cursor:pointer }
+/* traffic per device */
+table.traffic th { width:auto; position:sticky; top:0; background:var(--card) }
+table.traffic td { font-variant-numeric:tabular-nums } table.traffic tr.busy td:first-child { box-shadow:inset 3px 0 var(--rx) }
+table.traffic .ic { font-size:1.1em }
+svg.spark { width:8em; height:1.6em; background:none; border:0 } svg.spark polyline { fill:none; stroke:var(--rx); stroke-width:1.4; vector-effect:non-scaling-stroke }
+@media (prefers-reduced-motion:reduce) { #map .flow { animation:none } i.pulse.ok { animation:none } }
+.charts.dash { grid-template-columns:repeat(auto-fit,minmax(15em,1fr)) }
+.charts.dash .chart { position:relative } .chart small.scale { position:absolute; left:1.5em; top:3.3em; color:var(--mute); font-size:.7em; pointer-events:none }
+.charts.dash .ring { flex-wrap:wrap; justify-content:center; gap:.4em 1em } .charts.dash svg.donut { width:6.5em; height:6.5em }
+.charts.dash .ring p { font-size:.85em } .charts.dash h2 em { font-size:.85em }
