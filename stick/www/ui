@@ -84,8 +84,7 @@ page_api() {
 	swap=$(swapctl -lk 2>/dev/null | awk 'NR>1 {t+=$2; u+=$3} END {printf "%d,%d", t*1024, u*1024}')
 	nets=$(netstat -ibn | awk '$3 ~ /^<Link/ && ($1=="rtsw0" || $1=="rtwe0") {
 	    printf "%s\"%s\":[%s,%s]", n++ ? "," : "", $1, $(NF-1), $NF }')
-	sta=$(wlanctl rtwe0 2>/dev/null | grep -c '^rtwe0: mac')
-	[ "$sta" -gt 0 ] && sta=$((sta - 1))
+	sta=$(wlanctl rtwe0 2>/dev/null | awk '/assoc-id/ && $2 != 0 {n++} END {print n+0}')
 	leases=$(awk '/^lease/ {ip=$2} /binding state active/ {a[ip]=1}
 	    END {print length(a)}' /tmp/dhcpd.leases 2>/dev/null)
 	dns=$(unbound-control -c $R/unbound.conf stats_noreset 2>/dev/null | awk -F= '
