@@ -7,7 +7,7 @@
 # script (/var/www/ui.base).  Anything from outside or from a command goes
 # through "webui -e" before it is printed.
 
-PATH=/sbin:/usr/sbin:/bin:/usr/bin:/mnt/sbin:/mnt/usr/sbin:/mnt/bin:/mnt/usr/bin
+PATH=/sbin:/usr/sbin:/bin:/usr/bin:/mnt/sbin:/mnt/usr/sbin:/mnt/bin:/mnt/usr/bin:/mnt/usr/pkg/bin
 export PATH
 D=/mnt/etc/h108n
 R=/tmp/h108n
@@ -38,6 +38,7 @@ head_() {
 <a href=/internet $([ "$2" = internet ] && echo class=on)>Internet</a>
 <a href=/wifi $([ "$2" = wifi ] && echo class=on)>Wi-Fi</a>
 <a href=/adblock $([ "$2" = adblock ] && echo class=on)>Ad blocking</a>
+<a href=/home $([ "$2" = home ] && echo class=on)>Smart home</a>
 <a href=/system2 $([ "$2" = system ] && echo class=on)>System</a>
 </nav></header><main>
 EOF
@@ -73,7 +74,8 @@ write_settings() {
 	{
 		echo "# written by the web interface"
 		for v in UPLINK UPLINK_LAN_GW UPLINK_PORT UPLINK_STA_SSID UPLINK_STA_DEV AP_ENABLE AP_SSID \
-		    AP_CHANNEL AP_SCHED AP_OFF AP_ON LOCAL_NET DHCP_FIRST DHCP_LAST ADBLOCK ADBLOCK_LIST; do
+		    AP_CHANNEL AP_SCHED AP_OFF AP_ON LOCAL_NET DHCP_FIRST DHCP_LAST ADBLOCK ADBLOCK_LIST \
+	    MQTT MQTT_MODE MQTT_HOST MQTT_PORT MQTT_USER MQTT_HA MQTT_ID; do
 			eval "printf '%s=%s\n' $v \"'\$$v'\""
 		done
 	} > $D/settings.tmp && mv $D/settings.tmp $D/settings
@@ -761,12 +763,12 @@ EOF
 # passwords.  The LAN address is not in it (that is in the flash).
 page_backup() {
 	echo "# H108N settings backup, $(date '+%Y-%m-%d %H:%M')"
-	for f in settings static blocks allowlist blocklist; do
+	for f in settings static blocks tiles allowlist blocklist; do
 		[ -f $D/$f ] || continue
 		echo "[$f]"; grep -v '^\[' $D/$f
 	done
 	if [ "$1" = full ]; then
-		for f in ap.psk sta.psk; do
+		for f in ap.psk sta.psk mqtt.pass; do
 			[ -s $D/$f ] && { echo "[$f]"; cat $D/$f; }
 		done
 	fi
@@ -776,13 +778,13 @@ page_backup() {
 restore() {
 	T=$R/restore; rm -rf $T; mkdir -p $T
 	printf '%s\n' "$FORM_data" | tr -d '\r' | awk -v t=$T '
-	/^\[(settings|static|blocks|allowlist|blocklist|ap\.psk|sta\.psk)\]$/ { f = t "/" substr($0, 2, length($0) - 2); printf "" > f; next }
+	/^\[(settings|static|blocks|tiles|allowlist|blocklist|ap\.psk|sta\.psk|mqtt\.pass)\]$/ { f = t "/" substr($0, 2, length($0) - 2); printf "" > f; next }
 	/^\[/ { f = ""; next }
 	f != "" && $0 != "" { print >> f }'
 	ls $T | grep -q . || { errmsg 'No settings found in that text.'; return; }
 	bad=
 	if [ -f $T/settings ]; then
-		grep -v -E "^(#.*|(UPLINK|UPLINK_LAN_GW|UPLINK_PORT|UPLINK_STA_SSID|UPLINK_STA_DEV|AP_ENABLE|AP_SSID|AP_CHANNEL|AP_SCHED|AP_OFF|AP_ON|LOCAL_NET|DHCP_FIRST|DHCP_LAST|ADBLOCK|ADBLOCK_LIST)='[^'\\\\\`\$]*')$" \
+		grep -v -E "^(#.*|(UPLINK|UPLINK_LAN_GW|UPLINK_PORT|UPLINK_STA_SSID|UPLINK_STA_DEV|AP_ENABLE|AP_SSID|AP_CHANNEL|AP_SCHED|AP_OFF|AP_ON|LOCAL_NET|DHCP_FIRST|DHCP_LAST|ADBLOCK|ADBLOCK_LIST|MQTT|MQTT_MODE|MQTT_HOST|MQTT_PORT|MQTT_USER|MQTT_HA|MQTT_ID)='[^'\\\\\`\$]*')$" \
 		    $T/settings | grep -q . && bad="$bad settings"
 	fi
 	[ -f $T/static ] && awk '$1 !~ /^([0-9a-f][0-9a-f]:){5}[0-9a-f][0-9a-f]$/ || $2 !~ /^[0-9.]+$/ || $3 !~ /^[A-Za-z0-9-]*$/ || NF > 3 {b = 1} END {exit !b}' $T/static && bad="$bad static"
@@ -790,7 +792,8 @@ restore() {
 	for f in allowlist blocklist; do
 		[ -f $T/$f ] && grep -v -E '^[a-z0-9_-]+(\.[a-z0-9_-]+)+$' $T/$f | grep -q . && bad="$bad $f"
 	done
-	for f in ap.psk sta.psk; do
+	[ -f $T/tiles ] && grep -v -E '^(value|gauge|switch|button)	' $T/tiles | grep -q . && bad="$bad tiles"
+	for f in ap.psk sta.psk mqtt.pass; do
 		[ -f $T/$f ] && { [ "$(wc -l < $T/$f)" -eq 1 ] && is_psk "$(cat $T/$f)" || bad="$bad $f"; }
 	done
 	if [ -n "$bad" ]; then
@@ -799,12 +802,254 @@ restore() {
 	fi
 	got=$(ls $T | tr '\n' ' ')
 	for f in $(ls $T); do
-		case $f in *.psk) chmod 600 $T/$f ;; esac
+		case $f in *.psk|*.pass) chmod 600 $T/$f ;; esac
 		mv $T/$f $D/$f
 	done
 	rmdir $T
 	msg "Restored: $got. Applying now."
 	( sleep 2; $D/adblock-update build noreload; $D/apply ) </dev/null >/dev/null 2>&1 &
+}
+
+# ---- smart home (MQTT) ---------------------------------------------------
+# publish with this router's MQTT settings (etc/h108n/mqtt.sh)
+mqpub() {	# topic payload [retain]
+	. $D/mqtt.sh
+	if [ "$3" = 1 ]; then
+		mq mosquitto_pub -i "$MQ_ID-pub" -r -t "$1" -m "$2" 2>&1
+	else
+		mq mosquitto_pub -i "$MQ_ID-pub" -t "$1" -m "$2" 2>&1
+	fi
+}
+# JSON string body (no quotes around): \ " and control characters
+jstr() { awk 'BEGIN { ORS = "" } { gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); gsub(/\t/, " "); if (NR > 1) print "\\n"; print }'; }
+
+# /mqtt-state: every topic's last message, the tiles, the broker state
+page_mqttstate() {
+	run=0
+	if [ "$MQTT" = 1 ]; then
+		if [ "$MQTT_MODE" = remote ]; then pgrep -f "$MQTT_ID-ui" >/dev/null && run=2
+		else pgrep -x mosquitto >/dev/null && run=1; fi
+	fi
+	printf '{"now":%s,"run":%s,"port":%s,"ok":%s,"t":{' "$(date +%s)" $run "${MQTT_PORT:-1883}" \
+	    "$([ -x /mnt/usr/pkg/sbin/mosquitto ] && echo 1 || echo 0)"
+	[ -f $R/mqtt.log ] && awk -F '\t' 'NF >= 3 && $3 ~ /^[0-9a-f]*$/ { last[$2] = $1 " " $3; n[$2]++ }
+	    END { for (t in last) { split(last[t], a, " "); k = t
+		gsub(/\\/, "\\\\", k); gsub(/"/, "\\\"", k)
+		printf "%s\"%s\":[%d,\"%s\",%d]", (c++ ? "," : ""), k, a[1], a[2], n[t] } }' $R/mqtt.log
+	printf '},"tiles":['
+	[ -f $D/tiles ] && awk -F '\t' '{ printf "%s[", (NR > 1 ? "," : "")
+		for (i = 1; i <= 6; i++) { v = $i; gsub(/\\/, "\\\\", v); gsub(/"/, "\\\"", v)
+		    printf "%s\"%s\"", (i > 1 ? "," : ""), v }
+		printf "]" }' $D/tiles
+	echo ']}'
+}
+
+ok_topic() {
+	case "$1" in ''|*'#'*|*'+'*) return 1 ;; esac
+	[ ${#1} -le 200 ] && [ -z "$(printf '%s' "$1" | tr -d '[:print:]')" ]
+}
+
+page_home() {
+	if [ "$REQUEST_METHOD" = POST ] && [ "$FORM_action" = pub ]; then
+		# from the page's own scripts: answer in one line
+		if ! ok_topic "$FORM_topic"; then echo 'bad topic'
+		elif [ ${#FORM_payload} -gt 4000 ]; then echo 'payload too long'
+		else mqpub "$FORM_topic" "$FORM_payload" "$FORM_retain" && echo ok
+		fi
+		return
+	fi
+	head_ 'Smart home' home
+	if [ "$REQUEST_METHOD" = POST ]; then
+		case "$FORM_action" in
+		settings)
+			ok=1
+			case "$FORM_port" in ''|*[!0-9]*) errmsg 'Port: a number.'; ok= ;;
+			*) [ "$FORM_port" -ge 1 ] && [ "$FORM_port" -le 65535 ] || { errmsg 'Port: 1 to 65535.'; ok=; } ;; esac
+			case "$FORM_user" in *[!A-Za-z0-9_.-]*) errmsg 'User: letters, digits, _ . -'; ok= ;; esac
+			case "$FORM_mode" in local) ;; remote) is_ip "$FORM_host" || { errmsg 'Broker address: an IP like 192.168.1.20.'; ok=; } ;;
+			*) errmsg 'Pick a broker.'; ok= ;; esac
+			[ -z "$FORM_pass" ] || is_psk "$FORM_pass" || { errmsg 'Password: 8 to 63 characters, no quotes, \, ` or $.'; ok=; }
+			[ -z "$FORM_user" ] || [ -n "$FORM_pass" ] || [ -s $D/mqtt.pass ] || { errmsg 'Set a password for that user.'; ok=; }
+			if [ -n "$ok" ]; then
+				[ "$FORM_enable" = 1 ] && MQTT=1 || MQTT=0
+				MQTT_PORT=$FORM_port MQTT_USER=$FORM_user MQTT_MODE=$FORM_mode
+				[ "$FORM_mode" = remote ] && MQTT_HOST=$FORM_host
+				[ "$FORM_ha" = 1 ] && MQTT_HA=1 || { [ "$MQTT_HA" = 1 ] && $D/mqtt-ha remove >/dev/null 2>&1; MQTT_HA=0; }
+				[ -n "$FORM_pass" ] && ( umask 077; printf '%s\n' "$FORM_pass" > $D/mqtt.pass )
+				write_settings
+				( $D/apply mqtt ) </dev/null >/dev/null 2>&1 &
+				msg "Saved.$([ $MQTT = 1 ] && echo " MQTT restarts now.")"
+			fi ;;
+		tile)
+			if [ -n "$FORM_del" ]; then
+				case "$FORM_del" in *[!0-9]*) ;; *)
+					awk -v n="$FORM_del" 'NR != n' $D/tiles > $D/tiles.tmp && mv $D/tiles.tmp $D/tiles
+					msg 'Tile removed.' ;; esac
+			else
+				case "$FORM_type" in value|switch|gauge|button) ;; *) FORM_type= ;; esac
+				if [ -z "$FORM_type" ] || [ -z "$FORM_title" ] || ! ok_topic "${FORM_state:-x}" || ! ok_topic "${FORM_cmd:-x}" ||
+				    [ -z "$FORM_state$FORM_cmd" ]; then
+					errmsg 'A tile needs a type, a title and a topic (no # or +).'
+				else
+					for v in title state cmd a b; do
+						eval "x=\$FORM_$v"; x=$(printf '%s' "$x" | tr -d '\t' | cut -c 1-120)
+						eval "T_$v=\$x"
+					done
+					printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$FORM_type" "$T_title" "$T_state" "$T_cmd" "$T_a" "$T_b" >> $D/tiles
+					msg 'Tile added.'
+				fi
+			fi ;;
+		esac
+	fi
+	chk=; [ "$MQTT" = 1 ] && chk=checked
+	# the address Home Assistant should use: the uplink's (the home LAN)
+	if [ "$UPLINK" = wifi ]; then
+		ifconfig rtwu0 >/dev/null 2>&1 && i=rtwu0 || i=rtwe0
+	else
+		i=rtsw0
+	fi
+	mqip=$(ifconfig $i 2>/dev/null | awk '$1 == "inet" { sub(/\/.*/, "", $2); print $2; exit }')
+	cat <<EOF
+<h1>Smart home <em class=rng id=bstate></em></h1>
+$( [ "$MQTT" = 1 ] || echo "<p class=note>MQTT is off: turn it on in the settings at the bottom.</p>")
+$( [ -x /mnt/usr/pkg/sbin/mosquitto ] || echo "<p class='note err'>The MQTT broker is not installed on the USB stick yet.</p>")
+<section class=cards>
+<div class=card><span>Broker</span><b id=b-run>&hellip;</b><small id=b-addr></small></div>
+<div class=card><span>Clients connected</span><b id=b-cl>&ndash;</b><small>incl. this router</small></div>
+<div class=card><span>Messages received</span><b id=b-msg>&ndash;</b><small id=b-up></small></div>
+<div class=card><span>Topics</span><b id=b-top>&ndash;</b><small id=b-dev></small></div>
+</section>
+<h2>Devices <em class=note>from Home Assistant MQTT discovery</em></h2>
+<div class=devs id=devs><p class=note>No devices announced yet. Tasmota, ESPHome, Zigbee2MQTT, Shelly and others
+publish themselves under <code>homeassistant/&hellip;/config</code> once they use this broker.</p></div>
+<h2>My tiles</h2>
+<div class=devs id=tiles></div>
+<details><summary class=note>Add a tile</summary>
+<form method=post action=/home><input type=hidden name=action value=tile>
+<label>Type <select name=type><option value=value>Value (text or number)</option><option value=gauge>Gauge (number with a range)</option>
+<option value=switch>Switch (on/off)</option><option value=button>Button (sends one message)</option></select></label>
+<label>Title <input name=title maxlength=40 required placeholder="Living room"></label>
+<label>State topic <input name=state maxlength=200 placeholder="home/livingroom/temperature"></label>
+<label>Command topic <input name=cmd maxlength=200 placeholder="home/livingroom/lamp/set (switch, button)"></label>
+<div class=btns><label>Unit / ON / min <input name=a maxlength=20 placeholder="°C or ON or 0"></label>
+<label>OFF / max <input name=b maxlength=20 placeholder="OFF or 40"></label></div>
+<p class=note>Value: unit in the first box. Switch: the ON and OFF payloads (default ON / OFF). Gauge: min and max.
+Button: the payload to send in the first box. JSON payloads: write the field as <code>topic#field</code> in the state topic.</p>
+<button>Add</button></form></details>
+<h2>Topics <em><input id=filter placeholder="filter" class=small></em></h2>
+<div class=tablewrap><table class=topics><thead><tr><th>Topic<th>Last message<th>Age<th></thead><tbody id=topics></tbody></table></div>
+<h2>Publish</h2>
+<form id=pubf onsubmit="return pub(this)"><label>Topic <input name=topic id=p-topic maxlength=200 required></label>
+<label>Payload <textarea name=payload id=p-payload rows=2 maxlength=4000></textarea></label>
+<label class=row><input type=checkbox name=retain value=1> Retain (the broker keeps it for new subscribers)</label>
+<button>Publish</button> <span class=note id=p-res></span></form>
+<h2>MQTT settings</h2>
+<form method=post action=/home><input type=hidden name=action value=settings>
+<label class=row><input type=checkbox name=enable value=1 $chk> MQTT on</label>
+<label class=row><input type=radio name=mode value=local $([ "$MQTT_MODE" != remote ] && echo checked) onclick="hb.disabled=true">
+<span><b>This router is the broker</b> &middot; devices and Home Assistant connect to it</span></label>
+<label class=row><input type=radio name=mode value=remote $([ "$MQTT_MODE" = remote ] && echo checked) onclick="hb.disabled=false">
+<span><b>Use another broker</b> &middot; e.g. the Mosquitto add-on of Home Assistant</span></label>
+<label>Broker address <input name=host id=hb value="$(esc "$MQTT_HOST")" placeholder="192.168.1.20" $([ "$MQTT_MODE" != remote ] && echo disabled)></label>
+<label>Port <input name=port value="$(esc "${MQTT_PORT:-1883}")" required></label>
+<label>User <input name=user value="$(esc "$MQTT_USER")" placeholder="empty: no login"></label>
+<label>Password <input name=pass type=password autocomplete=new-password placeholder="$( [ -s $D/mqtt.pass ] && echo unchanged || echo "8 to 63 characters")"></label>
+<label class=row><input type=checkbox name=ha value=1 $([ "$MQTT_HA" = 1 ] && echo checked)>
+<span>Show this router in Home Assistant (CPU, memory, speed, Wi-Fi devices, ads blocked; Wi-Fi and ad
+blocking switches; reboot)</span></label>
+<button>Save</button></form>
+<p class=note>Own broker &mdash; in Home Assistant: Settings &rarr; Devices &amp; services &rarr; MQTT, broker
+<code>${mqip:-this router}</code>,
+port ${MQTT_PORT:-1883}. Retained messages are kept on the USB stick.</p>
+EOF
+	cat <<'EOF'
+<script>
+const $=id=>document.getElementById(id); let S=null, busy=false;
+const dec=h=>{const b=new Uint8Array((h.match(/../g)||[]).map(x=>parseInt(x,16)));try{return new TextDecoder().decode(b)}catch(e){return ''}};
+const E=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function age(s){return s<60?Math.round(s)+' s':s<3600?Math.round(s/60)+' min':s<86400?Math.round(s/3600)+' h':Math.round(s/86400)+' d'}
+function val(topic){const r=S.t[topic];return r?dec(r[1]):undefined}
+// HA discovery abbreviations (the common ones)
+const AB={stat_t:'state_topic',cmd_t:'command_topic',val_tpl:'value_template',unit_of_meas:'unit_of_measurement',
+ dev_cla:'device_class',pl_on:'payload_on',pl_off:'payload_off',stat_on:'state_on',stat_off:'state_off',
+ bri_cmd_t:'brightness_command_topic',bri_stat_t:'brightness_state_topic',bri_scl:'brightness_scale',
+ bri_val_tpl:'brightness_value_template',stat_val_tpl:'state_value_template',avty_t:'availability_topic',
+ pl_avail:'payload_available',pl_not_avail:'payload_not_available',dev:'device',uniq_id:'unique_id',
+ ic:'icon',pl_prs:'payload_press',json_attr_t:'json_attributes_topic',sug_dsp_prc:'suggested_display_precision',
+ mf:'manufacturer',mdl:'model',ids:'identifiers',sw:'sw_version',schema:'schema',brightness:'brightness'};
+function expand(o){const r={};for(const[k,v]of Object.entries(o)){const K=AB[k]||k;r[K]=(v&&typeof v=='object'&&!Array.isArray(v))?expand(v):v}
+ if(r['~'])for(const k in r)if(typeof r[k]=='string'&&k.endsWith('topic'))r[k]=r[k].replace(/^~|~$/,r['~']);return r}
+// the value templates devices use most: {{ value }}, {{ value_json.a.b }}, ['a'], | float / int / round(n)
+function tpl(t,raw){if(raw===undefined)return undefined;if(!t)return raw;
+ const m=t.match(/\{\{\s*value(_json)?((?:\.[\w-]+|\[['"][^'"]+['"]\]|\[\d+\])*)\s*((?:\|[^}]*)?)\}\}/);if(!m)return raw;
+ let v=raw;if(m[1]){try{v=JSON.parse(raw)}catch(e){return undefined}
+  for(const p of m[2].match(/\.[\w-]+|\[['"][^'"]+['"]\]|\[\d+\]/g)||[]){const k=p[0]=='.'?p.slice(1):p.slice(2,-2)||p.slice(1,-1);v=v==null?v:v[k]}}
+ const f=m[3]||'';if(/float|int|round/.test(f)&&v!=null&&!isNaN(v)){v=Number(v);const r=f.match(/round\((\d+)\)/);if(r)v=Number(v.toFixed(+r[1]));if(/int/.test(f))v=Math.trunc(v)}
+ return v==null?undefined:(typeof v=='object'?JSON.stringify(v):String(v))}
+function field(topic){const i=topic.indexOf('#');if(i<0)return val(topic);const raw=val(topic.slice(0,i));
+ if(raw===undefined)return;try{let v=JSON.parse(raw);for(const k of topic.slice(i+1).split('.'))v=v==null?v:v[k];return v==null?undefined:String(v)}catch(e){return}}
+async function pub(t,p,r){
+ if(t&&t.tagName){const f=t;t=f.topic.value;p=f.payload.value;r=f.retain.checked;$('p-res').textContent='…'}
+ const b=new URLSearchParams({action:'pub',topic:t,payload:p});if(r)b.set('retain','1');
+ try{const a=await(await fetch('/home',{method:'POST',body:b})).text();if($('p-res'))$('p-res').textContent=a.trim()=='ok'?'sent':a}catch(e){}
+ setTimeout(load,400);return false}
+const ICON={temperature:'🌡️',humidity:'💧',pressure:'⏲️',illuminance:'☀️',battery:'🔋',power:'⚡',energy:'⚡',voltage:'⚡',current:'⚡',
+ motion:'🏃',occupancy:'🏃',door:'🚪',window:'🪟',moisture:'💦',smoke:'🔥',light:'💡',switch:'🔌',outlet:'🔌',button:'🔘',fan:'🌀',signal_strength:'📶'};
+function toggle(on,cls,act){return `<button class="tg ${on?'on':''} ${cls||''}" onclick="${E(act)}"><i></i></button>`}
+function row(icon,name,right,sub){return `<div class=ent><span class=ico>${icon}</span><span class=nm>${E(name)}${sub?`<small>${E(sub)}</small>`:''}</span><span class=rv>${right}</span></div>`}
+function entity(comp,c){
+ const name=c.name||c.object_id||'';const st=c.state_topic?tpl(c.value_template||c.state_value_template,val(c.state_topic)):undefined;
+ const dc=c.device_class||'';const avail=c.availability_topic?val(c.availability_topic):undefined;
+ const off=avail!==undefined&&avail==(c.payload_not_available||'offline');
+ let ic=ICON[dc]||ICON[comp]||'•', right='';
+ if(comp=='sensor'){right=st===undefined?'<span class=mute>–</span>':`<b>${E(st)}</b> ${E(c.unit_of_measurement||'')}`}
+ else if(comp=='binary_sensor'){const on=st==(c.payload_on||'ON');right=st===undefined?'<span class=mute>–</span>':`<span class="dot ${on?'on':''}"></span>${on?'on':'off'}`}
+ else if(comp=='switch'||comp=='light'||comp=='fan'){
+  const json=c.schema=='json';let s=st;if(json&&c.state_topic){try{s=JSON.parse(val(c.state_topic)).state}catch(e){}}
+  const pon=c.payload_on||'ON',poff=c.payload_off||'OFF',son=c.state_on||pon;const on=s==son;
+  const cmd=json?JSON.stringify({state:on?'OFF':'ON'}):(on?poff:pon);
+  right=c.command_topic?toggle(on,'',`pub(${JSON.stringify(c.command_topic)},${JSON.stringify(cmd)})`):(on?'on':'off');
+  if(comp=='light'&&c.brightness_command_topic){const sc=c.brightness_scale||255;const bv=c.brightness_state_topic?val(c.brightness_state_topic):'';
+   right=`<input type=range min=1 max=${sc} value="${E(bv||sc)}" onchange="pub(${E(JSON.stringify(c.brightness_command_topic))},this.value)">`+right}}
+ else if(comp=='button'){right=`<button class=alt onclick="${E(`pub(${JSON.stringify(c.command_topic)},${JSON.stringify(c.payload_press||'PRESS')})`)}">Press</button>`}
+ else if(comp=='number'&&c.command_topic){right=`<input type=number value="${E(st||'')}" style="width:6em" onchange="pub(${E(JSON.stringify(c.command_topic))},this.value)">`}
+ else right=st===undefined?'<span class=mute>–</span>':E(st);
+ return row(ic,name,off?'<span class=mute>offline</span>':right,dc&&comp!='switch'?dc.replace(/_/g,' '):'')}
+function devices(){
+ const g={};for(const t in S.t){const m=t.match(/^homeassistant\/([a-z_]+)\/(?:[^/]+\/)?([^/]+)\/config$/);if(!m)continue;
+  let c;try{c=expand(JSON.parse(val(t)))}catch(e){continue}if(!c)continue;
+  const d=c.device||{};const dn=d.name||(Array.isArray(d.identifiers)?d.identifiers[0]:d.identifiers)||'Other';
+  (g[dn]=g[dn]||{d,e:[]}).e.push([m[1],c])}
+ const keys=Object.keys(g).sort();$('b-dev').textContent=keys.length+' devices';
+ if(!keys.length)return;
+ $('devs').innerHTML=keys.map(k=>{const x=g[k];const sub=[x.d.manufacturer,x.d.model].filter(Boolean).join(' ');
+  return `<div class=dev><h3>${E(k)}${sub?`<small>${E(sub)}</small>`:''}</h3>${x.e.sort((a,b)=>(a[1].name||'').localeCompare(b[1].name||'')).map(([c,e])=>entity(c,e)).join('')}</div>`}).join('')}
+function gauge(v,a,b,u){a=+a||0;b=+b||100;const f=Math.max(0,Math.min(1,(v-a)/(b-a)))||0;const A=Math.PI*(1-f);
+ const x=50+40*Math.cos(A),y=50-40*Math.sin(A);
+ return `<svg class=gauge viewBox="0 0 100 58"><path d="M10 50 A40 40 0 0 1 90 50" class=gb /><path d="M10 50 A40 40 0 0 1 ${x.toFixed(1)} ${y.toFixed(1)}" class=gf /><text x=50 y=48>${E(v)}${E(u||'')}</text></svg>`}
+function tiles(){
+ $('tiles').innerHTML=S.tiles.map(([ty,ti,st,cm,a,b],i)=>{const v=st?field(st):undefined;let body='';
+  if(ty=='value')body=`<div class=big>${v===undefined?'–':E(v)}<small>${E(a)}</small></div>`;
+  else if(ty=='gauge')body=v===undefined||isNaN(v)?'<div class=big>–</div>':gauge(+v,a,b,'');
+  else if(ty=='switch'){const on=v==(a||'ON');body=`<div class=big>${cm?toggle(on,'lg',`pub(${JSON.stringify(cm)},${JSON.stringify(on?(b||'OFF'):(a||'ON'))})`):(on?'on':'off')}</div>`}
+  else body=`<div class=big><button onclick="${E(`pub(${JSON.stringify(cm)},${JSON.stringify(a||'PRESS')})`)}">${E(ti)}</button></div>`;
+  return `<div class="dev tile"><h3>${E(ti)}<form method=post action=/home class=inline><input type=hidden name=action value=tile><input type=hidden name=del value=${i+1}><button class=x title="Remove">×</button></form></h3>${body}<small class=mute>${E(st||cm)}</small></div>`}).join('')
+  ||'<p class=note>None yet: add one below, for any topic.</p>'}
+function topics(){const q=$('filter').value.toLowerCase();const ks=Object.keys(S.t).filter(t=>!t.startsWith('$SYS')&&t.toLowerCase().includes(q)).sort();
+ $('b-top').textContent=Object.keys(S.t).filter(t=>!t.startsWith('$SYS')).length;
+ $('topics').innerHTML=ks.slice(0,300).map(t=>{const r=S.t[t];let p=dec(r[1]);if(p.length>90)p=p.slice(0,90)+'…';
+  return `<tr><td><code>${E(t)}</code><td class=pl>${E(p)}<td>${age(S.now-r[0])}<td><button class=alt onclick="$('p-topic').value=${E(JSON.stringify(t))};$('p-payload').focus()">↪</button>`}).join('')}
+async function load(){if(busy)return;busy=true;try{S=await(await fetch('/mqtt-state',{cache:'no-store'})).json()}catch(e){busy=false;return}busy=false;
+ $('b-run').textContent=S.run==2?'Connected':S.run?'Running':'Off';$('b-run').className=S.run?'ok':'err';
+ $('b-addr').textContent=S.run==2?'remote broker':'this router, port '+S.port;$('bstate').textContent='';
+ const s=k=>{const v=val('$SYS/broker/'+k);return v===undefined?'–':v};
+ $('b-cl').textContent=s('clients/connected');$('b-msg').textContent=s('messages/received');
+ const up=s('uptime');$('b-up').textContent=up=='–'?'':'up '+up;
+ devices();tiles();if(document.activeElement!=$('filter')||1)topics()}
+$('filter').oninput=topics;load();setInterval(load,3000);
+</script>
+EOF
+	foot
 }
 
 # LAN address.  /etc/h108n.conf also carries the USB boot hook, so only
@@ -901,6 +1146,8 @@ hist-d)		page_histdata d ;;
 hist-w)		page_histdata w ;;
 backup)		page_backup ;;
 backup-full)	page_backup full ;;
+home)		page_home ;;
+mqtt-state)	page_mqttstate ;;
 clients)	page_clients ;;
 wifi)		page_wifi ;;
 internet)	page_internet ;;

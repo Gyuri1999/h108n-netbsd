@@ -7,6 +7,7 @@
 #   apply status    print the state as shell variables (for the web UI)
 #   apply dhcp      only rewrite dhcpd.conf (static addresses) and restart dhcpd
 #   apply dns       only restart the DNS server (block list changed)
+#   apply mqtt      only restart the MQTT broker (its settings changed)
 #
 # Runs from the USB stick with the stick's own sh (not the ramdisk's).
 
@@ -56,7 +57,7 @@ devnodes() {
 }
 
 stop_all() {
-	for p in dhcpd unbound hostapd wpa_supplicant; do
+	for p in dhcpd unbound hostapd wpa_supplicant mosquitto mosquitto_sub; do
 		pkill -x $p 2>/dev/null
 	done
 	rm -f $R/dns.log $R/dns.base	# unbound's counters start again too
@@ -136,6 +137,66 @@ start_dhcpd() {	# $1: interface(s)
 	echo "$DHCP_NETS" > $R/dhcp.nets
 	gen_dhcpd && touch $L &&
 	    dhcpd -q -cf $R/dhcpd.conf -lf $L -pf /tmp/dhcpd.pid $1
+}
+
+# MQTT broker (mosquitto, built by build/build-apps.sh) and a subscriber
+# that keeps every topic's last message in $R/mqtt.log for the web page:
+# "unixtime<TAB>topic<TAB>payload-in-hex" per line (collect trims it).
+MOSQ=/mnt/usr/pkg/sbin/mosquitto
+gen_mosquitto() {
+	{
+		echo "user root"
+		echo "listener ${MQTT_PORT:-1883}"
+		echo "persistence true"
+		echo "persistence_location /mnt/var/h108n/mqtt/"
+		echo "autosave_interval 300"
+		echo "log_dest file $R/mqtt-broker.log"
+		echo "log_type error"
+		echo "log_type warning"
+		echo "log_type notice"
+		echo "sys_interval 10"
+		echo "max_queued_messages 200"
+		echo "memory_limit 3000000"
+		if [ -n "$MQTT_USER" ] && [ -s $D/mqtt.pass ]; then
+			echo "allow_anonymous false"
+			echo "password_file $R/mqtt.users"
+			( umask 077; printf '%s:%s\n' "$MQTT_USER" "$(cat $D/mqtt.pass)" > $R/mqtt.users )
+		else
+			echo "allow_anonymous true"
+		fi
+	} > $R/mosquitto.conf
+	chmod 600 $R/mosquitto.conf
+}
+start_mqtt() {
+	pkill -x mosquitto_sub 2>/dev/null; pkill -x mosquitto 2>/dev/null
+	rm -f $R/mqtt.log
+	[ "$MQTT" = 1 ] || return 0
+	PATH=$PATH:/mnt/usr/pkg/bin; export PATH
+	. $D/mqtt.sh
+	if [ "$MQTT_MODE" != remote ]; then
+		[ -x $MOSQ ] || { log "MQTT broker not installed"; return 0; }
+		mkdir -p /mnt/var/h108n/mqtt
+		gen_mosquitto && $MOSQ -d -c $R/mosquitto.conf || { log "MQTT broker failed"; return 0; }
+		sleep 1
+	fi
+	# Home Assistant: the router announces itself and takes commands; the
+	# listener's will marks it offline if the router goes away
+	if [ "$MQTT_HA" = 1 ]; then
+		$D/mqtt-ha discovery >/dev/null 2>&1
+		( mq mosquitto_sub -i "$MQ_ID-cmd" -t "h108n/$MQ_ID/set/#" -v \
+		    --will-topic "h108n/$MQ_ID/status" --will-payload offline --will-retain 2>/dev/null |
+		  while read -r t p; do $D/mqtt-ha cmd "$t" "$p"; done & ) </dev/null >/dev/null 2>&1
+		$D/mqtt-ha state >/dev/null 2>&1 &
+	fi
+	set -- -i "$MQ_ID-ui"
+	( mq mosquitto_sub "$@" -t '#' -t '$SYS/broker/clients/connected' \
+	    -t '$SYS/broker/messages/received' -t '$SYS/broker/uptime' \
+	    -F '%U	%t	%x' >> $R/mqtt.log 2>/dev/null & ) </dev/null >/dev/null 2>&1
+	if [ "$MQTT_MODE" = remote ]; then
+		log "MQTT: using the broker at $MQTT_HOST:${MQTT_PORT:-1883}"
+	else
+		log "MQTT broker on port ${MQTT_PORT:-1883}$([ -n "$MQTT_USER" ] && echo ", login $MQTT_USER")"
+	fi
 }
 
 # history sampler for the web interface (one copy)
@@ -320,6 +381,7 @@ dhcp)	pkill -x dhcpd 2>/dev/null; sleep 1
 	DHCP_NETS=$(cat $R/dhcp.nets 2>/dev/null || echo $LOCAL_NET)
 	[ -n "$i" ] && start_dhcpd "$i"
 	exit 0 ;;
+mqtt)	start_mqtt; exit 0 ;;
 dns)	pkill -x unbound 2>/dev/null
 	# a big list takes a while to free (swap): wait, or port 53 is busy
 	i=0; while pgrep -x unbound >/dev/null && [ $i -lt 60 ]; do sleep 1; i=$((i + 1)); done
@@ -336,3 +398,4 @@ wifi)	start_wifi_uplink ;;
 port)	start_port_uplink ;;
 *)	start_lan_uplink ;;
 esac
+start_mqtt	# after the uplink: the broker may be on the other side

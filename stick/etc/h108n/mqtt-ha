@@ -1,0 +1,102 @@
+#!/mnt/bin/sh
+#
+# mqtt-ha -- the router as a Home Assistant device, over MQTT.
+#
+#   mqtt-ha discovery   announce the sensors, switches and buttons
+#                       (retained under homeassistant/.../config)
+#   mqtt-ha state       publish the state (collect runs it every minute;
+#                       rates come from the last two history samples)
+#   mqtt-ha cmd T P     a command from h108n/ID/set/... (apply runs a
+#                       listener that calls this)
+#   mqtt-ha remove      take the device out of Home Assistant
+#
+# Topics: h108n/ID/state (JSON), h108n/ID/status (online/offline),
+# h108n/ID/set/wifi|adblock|reboot|restart.
+
+PATH=/sbin:/usr/sbin:/bin:/usr/bin:/mnt/sbin:/mnt/usr/sbin:/mnt/bin:/mnt/usr/bin:/mnt/usr/pkg/bin
+export PATH
+D=/mnt/etc/h108n
+R=/tmp/h108n
+. $D/settings.default
+[ -f $D/settings ] && . $D/settings
+. $D/mqtt.sh
+[ "$MQTT" = 1 ] || exit 0
+[ "$MQTT_HA" = 1 ] || [ "$1" = remove ] || exit 0
+
+B=h108n/$MQ_ID
+MAC=$(ifconfig rtsw0 | awk '/address:/ {gsub(":", "", $2); print $2; exit}')
+DEV="\"dev\":{\"ids\":[\"h108n_$MAC\"],\"name\":\"H108N router\",\"mf\":\"ZTE\",\"mdl\":\"ZXHN H108N (NetBSD)\",\"cu\":\"http://$(ifconfig rtsw0 | awk '$1 == "inet" {sub(/\/.*/, "", $2); print $2; exit}')/\"}"
+AV="\"avty_t\":\"$B/status\""
+
+cfg() {	# component object_id json-body
+	mq mosquitto_pub -r -t "homeassistant/$1/${MQ_ID}_$2/config" -m "{\"uniq_id\":\"${MQ_ID}_$2\",\"obj_id\":\"${MQ_ID}_$2\",$DEV,$AV,$3}"
+}
+sensor() {	# id name field unit [device_class] [icon]
+	x=
+	[ -n "$5" ] && x=",\"dev_cla\":\"$5\""
+	[ -n "$6" ] && x="$x,\"ic\":\"$6\""
+	[ -n "$4" ] && x="$x,\"unit_of_meas\":\"$4\",\"stat_cla\":\"measurement\""
+	cfg sensor "$1" "\"name\":\"$2\",\"stat_t\":\"$B/state\",\"val_tpl\":\"{{ value_json.$3 }}\"$x"
+}
+
+case "$1" in
+discovery)
+	mq mosquitto_pub -r -t "$B/status" -m online
+	sensor cpu "Processor" cpu % "" mdi:cpu-32-bit
+	sensor mem "Memory used" mem % "" mdi:memory
+	sensor down "Download" down kbit/s data_rate
+	sensor up "Upload" up kbit/s data_rate
+	sensor wifi_clients "Wi-Fi devices" wifi_clients "" "" mdi:wifi
+	sensor leases "DHCP leases" leases "" "" mdi:lan
+	sensor dns "DNS queries" dns "" "" mdi:dns
+	sensor ads "Ads blocked" ads "" "" mdi:shield-check
+	cfg sensor uptime "\"name\":\"Up since\",\"stat_t\":\"$B/state\",\"val_tpl\":\"{{ value_json.boot | int | timestamp_custom('%Y-%m-%dT%H:%M:%S+00:00', false) }}\",\"dev_cla\":\"timestamp\""
+	cfg binary_sensor internet "\"name\":\"Internet\",\"stat_t\":\"$B/state\",\"val_tpl\":\"{{ value_json.internet }}\",\"dev_cla\":\"connectivity\""
+	cfg switch wifi "\"name\":\"Wi-Fi\",\"stat_t\":\"$B/state\",\"val_tpl\":\"{{ value_json.wifi }}\",\"cmd_t\":\"$B/set/wifi\",\"ic\":\"mdi:wifi\""
+	cfg switch adblock "\"name\":\"Ad blocking\",\"stat_t\":\"$B/state\",\"val_tpl\":\"{{ value_json.adblock }}\",\"cmd_t\":\"$B/set/adblock\",\"ic\":\"mdi:shield\""
+	cfg button reboot "\"name\":\"Reboot\",\"cmd_t\":\"$B/set/reboot\",\"dev_cla\":\"restart\""
+	cfg button restart "\"name\":\"Restart network\",\"cmd_t\":\"$B/set/restart\",\"ic\":\"mdi:restart\""
+	;;
+remove)
+	for c in sensor/cpu sensor/mem sensor/down sensor/up sensor/wifi_clients sensor/leases sensor/dns \
+	    sensor/ads sensor/uptime binary_sensor/internet switch/wifi switch/adblock button/reboot button/restart; do
+		mq mosquitto_pub -r -t "homeassistant/${c%/*}/${MQ_ID}_${c#*/}/config" -n
+	done
+	mq mosquitto_pub -r -t "$B/status" -m offline
+	;;
+state)
+	set -- $(tail -n 2 /mnt/var/h108n/history 2>/dev/null | tr '\n' ' ')
+	cpu=0 down=0 up=0 dns=0 ads=0
+	if [ $# -ge 22 ]; then
+		dt=$((${12} - $1)); [ $dt -gt 0 ] || dt=60
+		cpu=$(awk "BEGIN { t = ${14} - $3; printf \"%d\", t > 0 ? 100 * (${13} - $2) / t : 0 }")
+		# internet side: the WAN port / USB adapter if they count, else the LAN
+		# history columns: t busy total wifi_rx wifi_tx lan_rx lan_tx wan_rx wan_tx dns blocked
+		if [ "${19}" -gt 0 ] || [ "${20}" -gt 0 ]; then rx=$((${19} - $8)) tx=$((${20} - $9))
+		else rx=$((${17} - $6)) tx=$((${18} - $7)); fi
+		[ $rx -ge 0 ] || rx=0; [ $tx -ge 0 ] || tx=0
+		down=$((rx * 8 / dt / 1000)) up=$((tx * 8 / dt / 1000))
+		dns=${21} ads=${22}
+	fi
+	mem=$(vmstat -s | awk '/pages managed/ {m=$1} /pages free$/ {f=$1} END {printf "%d", m ? 100 * (m - f) / m : 0}')
+	sta=$(wlanctl rtwe0 2>/dev/null | awk '/assoc-id/ && $2 != 0 {n++} END {print n+0}')
+	leases=$(awk '/^lease/ {ip=$2} /binding state active/ {a[ip]=1} END {print length(a)}' /tmp/dhcpd.leases 2>/dev/null)
+	route -n get default >/dev/null 2>&1 && inet=ON || inet=OFF
+	pgrep -x hostapd >/dev/null && wifi=ON || wifi=OFF
+	[ "$ADBLOCK" = 1 ] && ab=ON || ab=OFF
+	mq mosquitto_pub -t "$B/state" -m "{\"cpu\":$cpu,\"mem\":$mem,\"down\":$down,\"up\":$up,\"wifi_clients\":${sta:-0},\"leases\":${leases:-0},\"dns\":$dns,\"ads\":$ads,\"boot\":$(cat $R/boot 2>/dev/null || echo 0),\"internet\":\"$inet\",\"wifi\":\"$wifi\",\"adblock\":\"$ab\"}"
+	;;
+cmd)
+	t=${2##*/} p=$3
+	echo "$(date '+%H:%M:%S') Home Assistant: $t $p" >> $R/log
+	case "$t" in
+	wifi)	case "$p" in ON) set_setting AP_ENABLE 1 ;; OFF) set_setting AP_ENABLE 0 ;; *) exit 0 ;; esac
+		$D/apply >/dev/null 2>&1 ;;
+	adblock) case "$p" in ON) set_setting ADBLOCK 1 ;; OFF) set_setting ADBLOCK 0 ;; *) exit 0 ;; esac
+		$D/apply dns >/dev/null 2>&1; $0 state ;;
+	reboot)	reboot ;;
+	restart) $D/apply >/dev/null 2>&1 ;;
+	esac
+	;;
+esac
+exit 0

@@ -80,3 +80,32 @@ line.cur { stroke:var(--mute); stroke-dasharray:3 3; vector-effect:non-scaling-s
 .legend i.blk { background:var(--err) }
 h1 .rng { float:right; display:flex; gap:.3em } h1 .rng button { font-size:.6em; padding:.35em .9em }
 .charts > div > table { margin-bottom:.5em }
+/* smart home */
+.devs { display:grid; grid-template-columns:repeat(auto-fill,minmax(17em,1fr)); gap:.8em; margin-bottom:1em }
+.dev { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:.7em .9em .8em }
+.dev h3 { margin:0 0 .4em; font-size:1em; display:flex; justify-content:space-between; align-items:baseline; gap:.5em }
+.dev h3 small { color:var(--mute); font-weight:400; font-size:.75em }
+.ent { display:grid; grid-template-columns:1.6em 1fr auto; align-items:center; gap:.5em; padding:.35em 0; border-top:1px solid var(--line) }
+.ent:first-of-type { border-top:0 }
+.ent .ico { font-size:1.1em; text-align:center }
+.ent .nm small { display:block; color:var(--mute); font-size:.75em }
+.ent .rv { display:flex; align-items:center; gap:.5em; white-space:nowrap }
+.ent input[type=range] { width:6em; padding:0 }
+.dot { display:inline-block; width:.6em; height:.6em; border-radius:50%; background:var(--line) } .dot.on { background:var(--ok); box-shadow:0 0 6px var(--ok) }
+button.tg { all:unset; cursor:pointer; width:2.6em; height:1.4em; border-radius:1em; background:#30363d; position:relative; transition:background .2s }
+button.tg i { position:absolute; top:.15em; left:.15em; width:1.1em; height:1.1em; border-radius:50%; background:#fff; transition:left .2s }
+button.tg.on { background:var(--ok) } button.tg.on i { left:1.35em }
+button.tg.lg { transform:scale(1.4); margin:.5em }
+.tile { display:flex; flex-direction:column; justify-content:space-between; min-height:8em }
+.tile .big { font-size:2em; font-weight:650; text-align:center; padding:.2em 0 }
+.tile .big small { font-size:.5em; color:var(--mute); margin-left:.2em }
+.tile > small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:.75em }
+button.x { background:none; color:var(--mute); padding:0 .3em; font-size:1.1em }
+svg.gauge { height:6em; background:none; border:0 }
+svg.gauge path { fill:none; stroke-width:9; stroke-linecap:round } .gb { stroke:var(--line) } .gf { stroke:var(--acc) }
+svg.gauge text { fill:var(--fg); font-size:13px; text-anchor:middle; font-weight:650 }
+.tablewrap { max-height:28em; overflow:auto; border-radius:10px; margin-bottom:1em }
+table.topics td.pl { font-family:ui-monospace,monospace; font-size:.8em; word-break:break-all; color:#c9d1d9 }
+table.topics th { position:sticky; top:0; background:var(--card); width:auto }
+table.topics td button { padding:.15em .6em }
+input.small { width:12em; padding:.25em .5em; font-size:.85em }

@@ -43,6 +43,7 @@ while :; do
 		blocked=$(( $(cat $R/dns.base 2>/dev/null || echo 0) + b ))
 	fi
 	echo "$(date +%s) $busy $tot $net ${dns:-0} $blocked" >> $F
+	$D/mqtt-ha state >/dev/null 2>&1 &	# Home Assistant (if on)
 
 	n=$((n + 1))
 	if [ $n -ge 60 ]; then		# hourly: trim the history
@@ -50,6 +51,12 @@ while :; do
 		if [ "$(wc -l < $F)" -gt $((KEEP + 120)) ]; then
 			tail -n $KEEP $F > $F.new && mv $F.new $F
 		fi
+	fi
+	# MQTT: keep each topic's last message only
+	if [ -f $R/mqtt.log ] && [ "$(wc -c < $R/mqtt.log)" -gt 150000 ]; then
+		awk -F '\t' '{ last[$2] = $0 } END { for (t in last) print last[t] }' $R/mqtt.log > $R/mqtt.log.new
+		cat $R/mqtt.log.new > $R/mqtt.log
+		rm -f $R/mqtt.log.new
 	fi
 	# keep the DNS log small (/tmp is 2 MB); remember what was cut
 	if [ -f $R/dns.log ] && [ "$(wc -c < $R/dns.log)" -gt 300000 ]; then

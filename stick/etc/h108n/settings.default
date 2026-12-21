@@ -28,5 +28,12 @@ DHCP_LAST=199
 
 # Ad blocking DNS (unbound with a block list) for local clients
 ADBLOCK=1
+MQTT=0				# 1: MQTT on (smart home page, Home Assistant)
+MQTT_MODE=local			# local: run a broker here (mosquitto); remote:
+MQTT_HOST=			# use the broker at MQTT_HOST (e.g. Home Assistant's)
+MQTT_PORT=1883
+MQTT_USER=			# empty: no login; else the password is in mqtt.pass
+MQTT_HA=1			# announce the router itself to Home Assistant
+MQTT_ID=h108n			# its topics: h108n/ID/...
 ADBLOCK_LIST=light		# light (~3,600 names, small) or full (~49,000:
 				# takes most of the RAM, the router swaps)
