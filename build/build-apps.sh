@@ -36,7 +36,7 @@ make -C lib $M CFLAGS="$FLAGS" LDFLAGS="--sysroot=$SYSROOT -msoft-float" libmosq
 # shellcheck disable=SC2086
 make -C src $M CFLAGS="$FLAGS" LDFLAGS="--sysroot=$SYSROOT -msoft-float" mosquitto
 # shellcheck disable=SC2086
-make -C client $M CFLAGS="$FLAGS" LDFLAGS="--sysroot=$SYSROOT -msoft-float" mosquitto_pub mosquitto_sub
+make -C client $M CFLAGS="$FLAGS" LDFLAGS="--sysroot=$SYSROOT -msoft-float" static_pub static_sub
 cp src/mosquitto "$OUT/root/usr/pkg/sbin/"
 cp client/mosquitto_pub client/mosquitto_sub "$OUT/root/usr/pkg/bin/"
 
