@@ -193,7 +193,13 @@ gen_unbound() {
 
 start_local() {	# $1 local interface(s), $2 uplink interface, $3 upstream DNS
 	sysctl -qw net.inet.ip.forwarding=1
-	a=$(ifconfig "$2" | awk '$1 == "inet" { sub(/\/.*/, "", $2); print $2; exit }')
+	# the uplink's address (dhcpcd may still be at it: NAT needs it)
+	i=0
+	while :; do
+		a=$(ifconfig "$2" | awk '$1 == "inet" { sub(/\/.*/, "", $2); print $2; exit }')
+		[ -n "$a" ] || [ "$2" = rtsw0 ] || [ $i -ge 30 ] && break
+		sleep 1; i=$((i + 1))
+	done
 	# at boot the LAN address is not set yet: use the one it will get
 	if [ -z "$a" ] && [ "$2" = rtsw0 ]; then
 		a=$(sed -n 's/^IPADDR=//p' /etc/h108n.conf 2>/dev/null)
@@ -266,6 +272,11 @@ start_wifi_uplink() {
 		locals="rtsw0 rtwe0" DHCP_NETS="$LOCAL_NET $AP_NET"
 		ap=", Wi-Fi \"$AP_SSID\" on $AP_NET.0/24"
 	fi
+	# wait for the lease: the DNS forwarder is the upstream gateway
+	i=0
+	until route -n get default >/dev/null 2>&1 || [ $i -ge 30 ]; do
+		sleep 1; i=$((i + 1))
+	done
 	dns=$(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf 2>/dev/null)
 	[ -n "$dns" ] || dns=$(route -n get default 2>/dev/null | awk '/gateway:/ {print $2}')
 	start_local "$locals" $sta "${dns:-9.9.9.9}"
