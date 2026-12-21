@@ -67,7 +67,7 @@ if [ -x /mnt/usr/pkg/sbin/webui2 ] && ! pgrep -f sbin/webui2 >/dev/null; then
 fi
 
 # ---- live statistics (h108nstat from the stick)
-if [ -x /mnt/usr/pkg/sbin/h108nstat ] && ! pgrep -x h108nstat >/dev/null; then
+if [ -x /mnt/usr/pkg/sbin/h108nstat ] && ! pgrep -f sbin/h108nstat >/dev/null; then
 	$D/apply stat >/dev/null 2>&1
 fi
 

@@ -61,7 +61,8 @@ devnodes() {
 }
 
 stop_all() {
-	for p in dhcpd unbound hostapd wpa_supplicant mosquitto mosquitto_sub h108nstat; do
+	pkill -f sbin/h108nstat 2>/dev/null
+	for p in dhcpd unbound hostapd wpa_supplicant mosquitto mosquitto_sub; do
 		pkill -x $p 2>/dev/null
 	done
 	rm -f $R/dns.log $R/dns.base	# unbound's counters start again too
@@ -253,7 +254,7 @@ start_webui() {
 # and writes $R/stats every 2 s.  sched starts it again if it stops.
 start_stat() {
 	[ -x /mnt/usr/pkg/sbin/h108nstat ] || return 0
-	pgrep -x h108nstat >/dev/null && return 0
+	pgrep -f sbin/h108nstat >/dev/null && return 0
 	i=$(cat $R/dhcp.if 2>/dev/null)
 	[ -n "$i" ] || return 0
 	# shellcheck disable=SC2086
