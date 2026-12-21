@@ -89,6 +89,12 @@ if [ -n "$DD" ] && [ -d "$DD/usr/bin" ]; then
       --exclude='*.a' --exclude='*_p.a' --exclude='*_pic.a' . ) &&
     ls -l "$WORK/userland.tar"
 fi
+# Headers and libraries for cross-building extra programs (build/build-apps.sh)
+if [ -n "$DD" ] && [ -d "$DD/usr/include" ]; then
+  ( cd "$DD" && tar --numeric-owner --owner=0 --group=0 -czf "$WORK/sysroot.tgz" \
+      --exclude='*_p.a' --exclude='*_pic.a' ./usr/include ./usr/lib ./lib ) &&
+    ls -l "$WORK/sysroot.tgz"
+fi
 
 echo ">>> [full] ramdisk"
 ( cd etc && "$TOOLS/bin/nbmake-evbmips-eb" obj MAKEDEV )

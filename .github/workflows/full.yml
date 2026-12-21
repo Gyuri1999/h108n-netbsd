@@ -58,6 +58,13 @@ jobs:
           path: nb/userland.tar
           if-no-files-found: warn
 
+      - name: Upload the headers and libraries (for build/build-apps.sh)
+        uses: actions/upload-artifact@v4
+        with:
+          name: sysroot
+          path: nb/sysroot.tgz
+          if-no-files-found: warn
+
       - name: Upload memory-disk image (reused by the kernel workflow)
         uses: actions/upload-artifact@v4
         with:

@@ -1,0 +1,53 @@
+name: apps
+
+# Extra programs for the USB stick (build/build-apps.sh), cross-built with
+# the tools cache of the kernel/full workflows and the sysroot artifact of a
+# full run.  Run by hand: gh workflow run apps.yml -f full_run=<id>
+
+on:
+  workflow_dispatch:
+    inputs:
+      full_run:
+        description: full.yml run whose sysroot to use
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  apps:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch the sysroot of the full build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "${{ inputs.full_run }}" -R "$GITHUB_REPOSITORY" -n sysroot -D sr
+          mkdir sysroot && tar xzf sr/sysroot.tgz -C sysroot
+
+      - name: Cross toolchain (cache of the kernel/full workflows)
+        uses: actions/cache/restore@v4
+        with:
+          path: nb/tools
+          key: nbtools-${{ runner.os }}-none
+          restore-keys: nbtools-${{ runner.os }}-
+
+      - name: Build
+        env:
+          TOOLS: ${{ github.workspace }}/nb/tools
+          SYSROOT: ${{ github.workspace }}/sysroot
+          OUT: ${{ github.workspace }}/out
+        run: |
+          test -x "$TOOLS/bin/mipseb--netbsd-gcc" || { echo "no cross tools in the cache: run kernel.yml first"; exit 1; }
+          sh build/build-apps.sh
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: apps
+          path: out/apps.tar
+          if-no-files-found: error
