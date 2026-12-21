@@ -6,6 +6,7 @@
 #   apply           stop everything this script runs, regenerate, start
 #   apply status    print the state as shell variables (for the web UI)
 #   apply dhcp      only rewrite dhcpd.conf (static addresses) and restart dhcpd
+#   apply dns       only restart the DNS server (block list changed)
 #
 # Runs from the USB stick with the stick's own sh (not the ramdisk's).
 
@@ -211,6 +212,7 @@ start_local() {	# $1 local interface(s), $2 uplink interface, $3 upstream DNS
 		: ${a:=192.168.1.250}
 	fi
 	gen_npf "$2" "$a" && npfctl reload $R/npf.conf >/dev/null && npfctl start >/dev/null
+	echo "$3" > $R/dns.fwd
 	gen_unbound "$3" && unbound -c $R/unbound.conf
 	start_dhcpd "$1"
 }
@@ -310,6 +312,13 @@ dhcp)	pkill -x dhcpd 2>/dev/null; sleep 1
 	i=$(cat $R/dhcp.if 2>/dev/null)
 	DHCP_NETS=$(cat $R/dhcp.nets 2>/dev/null || echo $LOCAL_NET)
 	[ -n "$i" ] && start_dhcpd "$i"
+	exit 0 ;;
+dns)	pkill -x unbound 2>/dev/null
+	# a big list takes a while to free (swap): wait, or port 53 is busy
+	i=0; while pgrep -x unbound >/dev/null && [ $i -lt 60 ]; do sleep 1; i=$((i + 1)); done
+	rm -f $R/dns.log $R/dns.base
+	gen_unbound "$(cat $R/dns.fwd 2>/dev/null || echo 9.9.9.9)" &&
+	    unbound -c $R/unbound.conf
 	exit 0 ;;
 boot)	devnodes; date +%s > $R/boot; set_clock ;;
 *)	devnodes; stop_all ;;

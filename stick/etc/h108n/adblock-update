@@ -1,35 +1,57 @@
 #!/mnt/bin/sh
 # Block list for the DNS server (/mnt/etc/unbound/blocklist.conf).
 #
-#   adblock-update          download the StevenBlack unified hosts list,
-#                           then build and reload
+#   adblock-update          download the list chosen by ADBLOCK_LIST,
+#                           then build and restart the DNS server
 #   adblock-update build    build again from the last download (after the
-#                           allow or block list changed) and reload;
-#                           "build noreload" only rewrites the file
+#                           allow or block list changed, or the other list
+#                           was picked) and restart; "build noreload" only
+#                           rewrites the file (the web page changed the
+#                           running server itself)
+#
+# ADBLOCK_LIST (settings): light = Peter Lowe's ad and tracking servers
+# (~3,600 names, about 1 MB in the DNS server); full = StevenBlack unified
+# hosts (ads, trackers, malware: ~49,000 zones, more than half the RAM).
 #
 # /mnt/etc/h108n/allowlist: names never blocked (one per line); a name under
 #   a blocked domain gets a "transparent" zone of its own.
 # /mnt/etc/h108n/blocklist: names blocked on top of the downloaded list.
 PATH=/sbin:/usr/sbin:/bin:/usr/bin:/mnt/sbin:/mnt/usr/sbin:/mnt/bin:/mnt/usr/bin
-U=https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts
+D=/mnt/etc/h108n
+. $D/settings.default
+[ -f $D/settings ] && . $D/settings
 B=/mnt/etc/unbound
-SRC=$B/hosts.src
 T=/mnt/tmp/adblock.$$
+# HTTPS: the ramdisk has no CA certificates and no /etc/services (so the
+# URLs carry their port); the stick has Mozilla's roots, one PEM each.
+CA=/mnt/etc/openssl/cert.pem
+if [ ! -s $CA ]; then
+	mkdir -p /mnt/etc/openssl
+	cat /mnt/usr/share/certs/mozilla/server/*.pem > $CA.tmp && mv $CA.tmp $CA
+fi
+SSL_CERT_FILE=$CA
+export SSL_CERT_FILE
 mkdir -p /mnt/tmp
+case "$ADBLOCK_LIST" in
+full)	U=https://raw.githubusercontent.com:443/StevenBlack/hosts/master/hosts
+	SRC=$B/hosts.src NAME="StevenBlack/hosts (unified)" ;;
+*)	U="https://pgl.yoyo.org:443/adservers/serverlist.php?hostformat=hosts&showintro=0&mimetype=plaintext"
+	SRC=$B/hosts.light.src NAME="Peter Lowe's ad servers" ;;
+esac
 
-if [ "$1" != build ]; then
+if [ "$1" != build ] || [ ! -f $SRC ]; then
 	echo "$(date '+%H:%M:%S') downloading $U"
 	ftp -V -o $T.hosts "$U" || { echo "download failed"; rm -f $T.*; exit 1; }
 	mv $T.hosts $SRC
 fi
-if [ ! -f $SRC ]; then
+if [ ! -f $SRC ] && [ "$ADBLOCK_LIST" = full ]; then
 	# installs from before hosts.src was kept: rebuild from the list itself
 	sed -n 's/^local-zone: "\(.*\)\." always_nxdomain$/0.0.0.0 \1/p' \
 	    $B/blocklist.conf > $SRC
 fi
 
 echo "$(date '+%H:%M:%S') building the list"
-awk -v allow=/mnt/etc/h108n/allowlist -v own=/mnt/etc/h108n/blocklist '
+awk -v allow=/mnt/etc/h108n/allowlist -v own=/mnt/etc/h108n/blocklist -v name="$NAME" '
 BEGIN {
 	while ((getline a < allow) > 0) { a = tolower(a); sub(/\.$/, "", a); if (a != "") ok[a] = 1 }
 	while ((getline a < own) > 0) { a = tolower(a); sub(/\.$/, "", a); if (a != "" && !(a in ok)) { dom[a] = 1; mine++ } }
@@ -54,7 +76,7 @@ END {
 		}
 		if (!covered) { keep[++k] = d }
 	}
-	printf "# StevenBlack/hosts (unified), %d domains (%d after parent folding), %d of your own\n", n, k, mine
+	printf "# %s, %d domains (%d after parent folding), %d of your own\n", name, n, k, mine
 	for (i = 1; i <= k; i++) printf "local-zone: \"%s.\" always_nxdomain\n", keep[i]
 	for (a in ok) printf "local-zone: \"%s.\" transparent\n", a
 }' $SRC > $T.conf || { echo "build failed"; rm -f $T.*; exit 1; }
@@ -63,5 +85,6 @@ mv $T.conf $B/blocklist.conf
 # "build noreload": the web page already changed the running server
 [ "$2" = noreload ] && { echo "$(date '+%H:%M:%S') done"; exit 0; }
 echo "$(date '+%H:%M:%S') restarting the DNS server"
-unbound-control -c /tmp/h108n/unbound.conf reload >/dev/null 2>&1 || /mnt/etc/h108n/apply >/dev/null 2>&1
+# a restart, not a reload: only a new process gives the memory back
+$D/apply dns >/dev/null 2>&1
 echo "$(date '+%H:%M:%S') done"

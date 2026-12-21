@@ -25,3 +25,5 @@ DHCP_LAST=199
 
 # Ad blocking DNS (unbound with a block list) for local clients
 ADBLOCK=1
+ADBLOCK_LIST=light		# light (~3,600 names, small) or full (~49,000:
+				# takes most of the RAM, the router swaps)

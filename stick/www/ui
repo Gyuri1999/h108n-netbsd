@@ -68,7 +68,7 @@ write_settings() {
 	{
 		echo "# written by the web interface"
 		for v in UPLINK UPLINK_LAN_GW UPLINK_PORT UPLINK_STA_SSID UPLINK_STA_DEV AP_ENABLE AP_SSID \
-		    AP_CHANNEL LOCAL_NET DHCP_FIRST DHCP_LAST ADBLOCK; do
+		    AP_CHANNEL LOCAL_NET DHCP_FIRST DHCP_LAST ADBLOCK ADBLOCK_LIST; do
 			eval "printf '%s=%s\n' $v \"'\$$v'\""
 		done
 	} > $D/settings.tmp && mv $D/settings.tmp $D/settings
@@ -475,6 +475,13 @@ page_adblock() {
 		update)
 			( $D/adblock-update >$R/adblock.log 2>&1 ) </dev/null >/dev/null 2>&1 &
 			msg 'Downloading the list in the background; this takes a few minutes.' ;;
+		list)
+			case "$FORM_list" in light|full)
+				ADBLOCK_LIST=$FORM_list
+				write_settings
+				( $D/adblock-update build >$R/adblock.log 2>&1 ) </dev/null >/dev/null 2>&1 &
+				msg 'Switching lists in the background: ad blocking pauses for a minute or two.' ;;
+			esac ;;
 		allow|unallow|block|unblock|check)
 			if ! is_domain "$name"; then
 				errmsg 'Give a name like ads.example.com.'
@@ -559,11 +566,20 @@ $( [ -s $B ] && webui -e < $B | while read d; do echo "<tr><td>$d<td><form class
 <label>Block a name <input name=name placeholder=tracker.example.com required></label><button class=alt>Block</button></form>
 </div></section>
 <h2>Block list</h2>
-<table><tr><th>List<td>StevenBlack unified hosts (ads, trackers, malware)
+<form method=post action=/adblock><input type=hidden name=action value=list>
+<label class=row><input type=radio name=list value=light $([ "$ADBLOCK_LIST" != full ] && echo checked)>
+<span><b>Light</b> &middot; Peter Lowe's ad and tracking servers, ~3,600 names. Small: the router keeps it in memory.</span></label>
+<label class=row><input type=radio name=list value=full $([ "$ADBLOCK_LIST" = full ] && echo checked)>
+<span><b>Full</b> &middot; StevenBlack unified hosts (ads, trackers, malware), ~90,000 names. Needs more memory than
+this router has: it works from swap on the USB stick and DNS answers get slower.</span></label>
+<button class=alt>Use this list</button></form>
+<table><tr><th>List<td>$(sed -n '1s/^# \([^,]*\),.*/\1/p' /mnt/etc/unbound/blocklist.conf 2>/dev/null | webui -e)
 <tr><th>Names<td>${n:-?}
-<tr><th>Downloaded<td>$(esc "$(date -r /mnt/etc/unbound/hosts.src 2>/dev/null || date -r /mnt/etc/unbound/blocklist.conf 2>/dev/null)")</table>
+<tr><th>Downloaded<td>$(esc "$(date -r /mnt/etc/unbound/$([ "$ADBLOCK_LIST" = full ] && echo hosts.src || echo hosts.light.src) 2>/dev/null || date -r /mnt/etc/unbound/blocklist.conf 2>/dev/null)")
+<tr><th>DNS server memory<td>$(ps -axo rss,comm | awk '$2 == "unbound" {printf "%.1f MB in RAM", $1 / 1024}')
+ $(swapctl -l 2>/dev/null | awk 'NR == 2 {printf "&middot; swap in use: %.0f MB", $3 / 2048}')</table>
 <form method=post action=/adblock><input type=hidden name=action value=update>
-<p>Download the newest list from github.com/StevenBlack/hosts.</p><button class=alt>Update now</button></form>
+<p>Download the newest copy of the list.</p><button class=alt>Update now</button></form>
 EOF
 	[ -f $R/adblock.log ] && { echo '<h2>Last list change</h2><pre>'; webui -e < $R/adblock.log; echo '</pre>'; }
 	foot
@@ -692,7 +708,7 @@ restore() {
 	ls $T | grep -q . || { errmsg 'No settings found in that text.'; return; }
 	bad=
 	if [ -f $T/settings ]; then
-		grep -v -E "^(#.*|(UPLINK|UPLINK_LAN_GW|UPLINK_PORT|UPLINK_STA_SSID|AP_ENABLE|AP_SSID|AP_CHANNEL|LOCAL_NET|DHCP_FIRST|DHCP_LAST|ADBLOCK)='[^'\\\\\`\$]*')$" \
+		grep -v -E "^(#.*|(UPLINK|UPLINK_LAN_GW|UPLINK_PORT|UPLINK_STA_SSID|UPLINK_STA_DEV|AP_ENABLE|AP_SSID|AP_CHANNEL|LOCAL_NET|DHCP_FIRST|DHCP_LAST|ADBLOCK|ADBLOCK_LIST)='[^'\\\\\`\$]*')$" \
 		    $T/settings | grep -q . && bad="$bad settings"
 	fi
 	[ -f $T/static ] && awk '$1 !~ /^([0-9a-f][0-9a-f]:){5}[0-9a-f][0-9a-f]$/ || $2 !~ /^[0-9.]+$/ || $3 !~ /^[A-Za-z0-9-]*$/ || NF > 3 {b = 1} END {exit !b}' $T/static && bad="$bad static"
