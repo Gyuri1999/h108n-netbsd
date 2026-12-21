@@ -66,6 +66,20 @@ if [ -x /mnt/usr/pkg/sbin/webui2 ] && ! pgrep -f sbin/webui2 >/dev/null; then
 	$D/apply webui >/dev/null 2>&1
 fi
 
+# ---- the USB radio's receive side can stop (the driver gets no more USB
+# transfers back, not even beacons): if its counter did not move in a
+# minute, take the interface down and up; wpa_supplicant reconnects.
+if ifconfig rtwu0 >/dev/null 2>&1; then
+	n=$(vmstat -e | awk '$1 == "rtwu0" && $2 == "rx" {print $3}')
+	o=$(cat $R/rtwu.rx 2>/dev/null)
+	echo "$n" > $R/rtwu.rx
+	if [ -n "$n" ] && [ "$n" = "$o" ] && ifconfig rtwu0 | grep -q 'flags=.*UP'; then
+		log "USB Wi-Fi stopped receiving: restarting it"
+		ifconfig rtwu0 down; sleep 2; ifconfig rtwu0 up
+		( sleep 30; $D/apply nat ) </dev/null >/dev/null 2>&1 &
+	fi
+fi
+
 # ---- live statistics (h108nstat from the stick)
 if [ -x /mnt/usr/pkg/sbin/h108nstat ] && ! pgrep -f sbin/h108nstat >/dev/null; then
 	$D/apply stat >/dev/null 2>&1
