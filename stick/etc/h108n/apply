@@ -60,6 +60,7 @@ stop_all() {
 		pkill -x $p 2>/dev/null
 	done
 	rm -f $R/dns.log $R/dns.base	# unbound's counters start again too
+	rm -f $R/ap.on $R/ap.sleep $R/blocked
 	pkill dhcpcd 2>/dev/null	# its processes are named "dhcpcd: rtwe0 [ip4]"
 	sleep 1
 	npfctl stop >/dev/null 2>&1
@@ -165,12 +166,17 @@ gen_npf() {
 		echo "map $1 dynamic $n.0/24 -> $2"
 	done
 	# state tracking only on the uplink: forwarded packets were inspected
-	# on both interfaces (npf is ~7% of the CPU at full speed)
+	# on both interfaces (npf is ~7% of the CPU at full speed).
+	# <blocked>: devices whose internet is paused (etc/h108n/sched); they
+	# still reach the router itself.
 	cat <<EOT
+table <blocked> type ipset
 group "uplink" on $1 {
 	pass stateful all
 }
 group default {
+	pass in final from <blocked> to 192.168.0.0/16
+	block in final from <blocked>
 	pass all
 }
 EOT
@@ -211,7 +217,8 @@ start_local() {	# $1 local interface(s), $2 uplink interface, $3 upstream DNS
 		a=$(sed -n 's/^IPADDR=//p' /etc/h108n.conf 2>/dev/null)
 		: ${a:=192.168.1.250}
 	fi
-	gen_npf "$2" "$a" && npfctl reload $R/npf.conf >/dev/null && npfctl start >/dev/null
+	gen_npf "$2" "$a" && npfctl reload $R/npf.conf >/dev/null && npfctl start >/dev/null &&
+	    $D/sched now
 	echo "$3" > $R/dns.fwd
 	gen_unbound "$3" && unbound -c $R/unbound.conf
 	start_dhcpd "$1"
@@ -227,7 +234,7 @@ start_lan_uplink() {
 	if [ "$AP_ENABLE" = 1 ] && [ -s $D/ap.psk ]; then
 		ifconfig rtwe0 mode 11g mediaopt hostap chan $AP_CHANNEL up
 		ifconfig rtwe0 inet $LOCAL_NET.1/24
-		gen_hostapd && hostapd -B $R/hostapd.conf >/dev/null
+		gen_hostapd && hostapd -B $R/hostapd.conf >/dev/null && touch $R/ap.on
 		start_local rtwe0 rtsw0 $UPLINK_LAN_GW
 		log "internet from the LAN, Wi-Fi \"$AP_SSID\" on $LOCAL_NET.0/24"
 	else
@@ -246,7 +253,7 @@ start_port_uplink() {
 	brconfig bridge0 add rtsw0 up
 	if [ "$AP_ENABLE" = 1 ] && [ -s $D/ap.psk ]; then
 		ifconfig rtwe0 mode 11g mediaopt hostap chan $AP_CHANNEL up
-		gen_hostapd && hostapd -B $R/hostapd.conf >/dev/null
+		gen_hostapd && hostapd -B $R/hostapd.conf >/dev/null && touch $R/ap.on
 		brconfig bridge0 add rtwe0
 	fi
 	ifconfig bridge0 inet $LOCAL_NET.1/24
@@ -275,7 +282,7 @@ start_wifi_uplink() {
 	if [ $sta = rtwu0 ] && [ "$AP_ENABLE" = 1 ] && [ -s $D/ap.psk ]; then
 		ifconfig rtwe0 mode 11g mediaopt hostap chan $AP_CHANNEL up
 		ifconfig rtwe0 inet $AP_NET.1/24
-		gen_hostapd && hostapd -B $R/hostapd.conf >/dev/null
+		gen_hostapd && hostapd -B $R/hostapd.conf >/dev/null && touch $R/ap.on
 		locals="rtsw0 rtwe0" DHCP_NETS="$LOCAL_NET $AP_NET"
 		ap=", Wi-Fi \"$AP_SSID\" on $AP_NET.0/24"
 	fi

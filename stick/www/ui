@@ -15,6 +15,11 @@ R=/tmp/h108n
 [ -f $D/settings ] && . $D/settings
 
 esc() { printf '%s' "$1" | webui -e; }
+# HH:MM, 00:00 to 23:59
+is_hhmm() {
+	case "$1" in [01][0-9]:[0-5][0-9]|2[0-3]:[0-5][0-9]) return 0 ;; esac
+	return 1
+}
 
 # Switch port numbers and the labels on the case (from the rxports test).
 # LAN1..LAN4 on the case are switch ports 3, 2, 1, 0.
@@ -68,7 +73,7 @@ write_settings() {
 	{
 		echo "# written by the web interface"
 		for v in UPLINK UPLINK_LAN_GW UPLINK_PORT UPLINK_STA_SSID UPLINK_STA_DEV AP_ENABLE AP_SSID \
-		    AP_CHANNEL LOCAL_NET DHCP_FIRST DHCP_LAST ADBLOCK ADBLOCK_LIST; do
+		    AP_CHANNEL AP_SCHED AP_OFF AP_ON LOCAL_NET DHCP_FIRST DHCP_LAST ADBLOCK ADBLOCK_LIST; do
 			eval "printf '%s=%s\n' $v \"'\$$v'\""
 		done
 	} > $D/settings.tmp && mv $D/settings.tmp $D/settings
@@ -166,7 +171,16 @@ EOF
 page_wifi() {
 	head_ Wi-Fi wifi
 	echo '<h1>Wi-Fi access point</h1>'
-	if [ "$REQUEST_METHOD" = POST ]; then
+	if [ "$REQUEST_METHOD" = POST ] && [ "$FORM_action" = sched ]; then
+		if is_hhmm "$FORM_off" && is_hhmm "$FORM_on" && [ "$FORM_off" != "$FORM_on" ]; then
+			[ "$FORM_sched" = 1 ] && AP_SCHED=1 || AP_SCHED=0
+			AP_OFF=$FORM_off AP_ON=$FORM_on
+			write_settings && $D/sched now
+			msg "Saved.$( [ $AP_SCHED = 1 ] && echo " The Wi-Fi is off every day from $AP_OFF to $AP_ON.")"
+		else
+			errmsg 'Times: two different times like 00:30 and 07:00.'
+		fi
+	elif [ "$REQUEST_METHOD" = POST ]; then
 		ok=1
 		is_ssid "$FORM_ssid" || { errmsg 'Name: 1 to 32 characters, no quotes, \, ` or $.'; ok=; }
 		case "$FORM_channel" in [1-9]|1[0-3]) ;; *) errmsg 'Channel: 1 to 13.'; ok= ;; esac
@@ -197,6 +211,14 @@ $(for c in 1 2 3 4 5 6 7 8 9 10 11 12 13; do
 done)
 </select></label>
 <button>Save and apply</button></form>
+<h2>Schedule $( [ -f $R/ap.sleep ] && echo "<em class=err>off now (schedule)</em>")</h2>
+<form method=post action=/wifi><input type=hidden name=action value=sched>
+<label class=row><input type=checkbox name=sched value=1 $([ "$AP_SCHED" = 1 ] && echo checked)> Turn the Wi-Fi off every day</label>
+<div class=btns><label>from <input type=time name=off value="$(esc "$AP_OFF")" required></label>
+<label>to <input type=time name=on value="$(esc "$AP_ON")" required></label></div>
+<button class=alt>Save schedule</button></form>
+<p class=note>Wired devices keep working. To cut the internet of one device at night instead, give it a
+fixed address on the <a href=/clients>Devices</a> page and set its hours there.</p>
 <p class=note>2.4 GHz, 802.11g, WPA2-PSK with AES done by the Wi-Fi chip.
 Devices get addresses in $LOCAL_NET.0/24 and use the router's ad-blocking DNS.
 The access point is off while the router itself uses Wi-Fi for internet.</p>
@@ -593,10 +615,10 @@ is_mac() {
 	return 1
 }
 # first address below the DHCP range that no fixed entry uses
-free_ip() {
-	i=10
+free_ip() {	# [$1: net, default LOCAL_NET]
+	n=${1:-$LOCAL_NET} i=10
 	while [ $i -lt $DHCP_FIRST ]; do
-		grep -q " $LOCAL_NET.$i " $D/static 2>/dev/null || { echo $LOCAL_NET.$i; return; }
+		grep -q " $n.$i " $D/static 2>/dev/null || { echo $n.$i; return; }
 		i=$((i + 1))
 	done
 }
@@ -611,8 +633,11 @@ page_clients() {
 		add)	ok=1
 			is_mac "$mac" || { errmsg 'Hardware address: like 12:34:56:78:9a:bc.'; ok=; }
 			o=${FORM_ip##*.}
-			if ! is_ip "$FORM_ip" || [ "${FORM_ip%.*}" != "$LOCAL_NET" ] || [ "$o" -lt 2 ] || [ "$o" -gt 254 ]; then
-				errmsg "Address: one in $LOCAL_NET.2 &ndash; $LOCAL_NET.254."; ok=
+			# the LAN ports' net, or the access point's when it has its own
+			apnet=${LOCAL_NET%.*}.$(( ${LOCAL_NET##*.} + 1 ))
+			if ! is_ip "$FORM_ip" || { [ "${FORM_ip%.*}" != "$LOCAL_NET" ] && [ "${FORM_ip%.*}" != "$apnet" ]; } ||
+			    [ "$o" -lt 2 ] || [ "$o" -gt 254 ]; then
+				errmsg "Address: one in $LOCAL_NET.2 &ndash; $LOCAL_NET.254 (wired) or $apnet.2 &ndash; $apnet.254 (Wi-Fi)."; ok=
 			elif [ "$o" -ge "$DHCP_FIRST" ] && [ "$o" -le "$DHCP_LAST" ]; then
 				errmsg "Address: pick one outside the automatic range $LOCAL_NET.$DHCP_FIRST &ndash; $DHCP_LAST."; ok=
 			elif awk -v ip="$FORM_ip" -v m="$mac" '$2 == ip && $1 != m {f = 1} END {exit !f}' $S 2>/dev/null; then
@@ -625,8 +650,29 @@ page_clients() {
 				( $D/apply dhcp ) </dev/null >/dev/null 2>&1 &
 				msg "Saved: $(esc "${nm:-device}") always gets $FORM_ip (after its next reconnect)."
 			fi ;;
+		block)	B=$D/blocks; touch $B
+			if ! is_mac "$mac"; then
+				:
+			elif [ "$FORM_mode" = pause ] || [ "$FORM_mode" = none ] ||
+			    { [ "$FORM_mode" = sched ] && is_hhmm "$FORM_from" && is_hhmm "$FORM_to" &&
+			      [ "$FORM_from" != "$FORM_to" ]; }; then
+				{ awk -v m="$mac" '$1 != m' $B
+				  case "$FORM_mode" in
+				  pause) echo "$mac pause" ;;
+				  sched) echo "$mac $FORM_from $FORM_to" ;;
+				  esac; } > $B.tmp && mv $B.tmp $B
+				$D/sched now
+				case "$FORM_mode" in
+				pause) msg 'Paused: that device has no internet until you resume it.' ;;
+				sched) msg "Saved: no internet for that device from $FORM_from to $FORM_to every day." ;;
+				*) msg 'That device has internet again.' ;;
+				esac
+			else
+				errmsg 'Times: two different times like 22:00 and 07:00.'
+			fi ;;
 		del)	if is_mac "$mac"; then
 				awk -v m="$mac" '$1 != m' $S > $S.tmp && mv $S.tmp $S
+				[ -f $D/blocks ] && { awk -v m="$mac" '$1 != m' $D/blocks > $D/blocks.tmp && mv $D/blocks.tmp $D/blocks; $D/sched now; }
 				( $D/apply dhcp ) </dev/null >/dev/null 2>&1 &
 				msg 'Removed.'
 			fi ;;
@@ -644,16 +690,32 @@ page_clients() {
 	/^}/ { if (act) row[ip]=n "\t" ip "\t" m "\t" e "\t" (m in fixed) }
 	END { for (i in row) print row[i] }' /tmp/dhcpd.leases 2>/dev/null |
 	sort | webui -e | awk -F'\t' '{
-		b = $5 ? "<span class=mute>fixed</span>" : "<button type=button class=alt onclick=\"fix(this)\" data-mac=\"" $3 "\" data-name=\"" $1 "\">Fix address</button>"
+		b = $5 ? "<span class=mute>fixed</span>" : "<button type=button class=alt onclick=\"fix(this)\" data-mac=\"" $3 "\" data-ip=\"" $2 "\" data-name=\"" $1 "\">Fix address</button>"
 		printf "<tr><td>%s<td>%s<td><code>%s</code><td>%s<td>%s\n", ($1==""?"&ndash;":$1), $2, $3, $4, b }'
 	echo '</table>'
-	echo '<h2>Fixed addresses</h2><table><tr><th>Name<th>Address<th>Hardware address<th>'
+	echo '<h2>Fixed addresses</h2><table><tr><th>Name<th>Address<th>Hardware address<th>Internet<th>'
 	if [ -s $S ]; then
+		blocked=" $(cat $R/blocked 2>/dev/null) "
 		sort -t . -k 4 -n $S | webui -e | while read m ip nm; do
-			echo "<tr><td>$nm<td>$ip<td><code>$m</code><td><form class=inline method=post action=/clients><input type=hidden name=action value=del><input type=hidden name=mac value=\"$m\"><button class=alt>Remove</button></form>"
+			set -- $(awk -v m="$m" '$1 == m {print $2, $3; exit}' $D/blocks 2>/dev/null)
+			case "$blocked" in *" $ip "*) st="<b class=err>blocked now</b>" ;; *) st="<span class=ok>on</span>" ;; esac
+			case "$1" in
+			pause)	rule="paused" ;;
+			'')	rule="always on" ;;
+			*)	rule="off $1&ndash;$2" ;;
+			esac
+			echo "<tr><td>$nm<td>$ip<td><code>$m</code><td>$st <span class=mute>($rule)</span><br>"
+			echo "<form class=inline method=post action=/clients><input type=hidden name=action value=block><input type=hidden name=mac value=\"$m\">"
+			if [ "$1" = pause ]; then
+				echo "<input type=hidden name=mode value=none><button>Resume</button></form>"
+			else
+				echo "<input type=hidden name=mode value=pause><button class=danger>Pause</button></form>"
+			fi
+			echo "<button type=button class=alt onclick=\"hours(this)\" data-mac=\"$m\" data-name=\"$nm\" data-from=\"${2:+$1}\" data-to=\"$2\">Hours</button>"
+			echo "<td><form class=inline method=post action=/clients><input type=hidden name=action value=del><input type=hidden name=mac value=\"$m\"><button class=alt>Remove</button></form>"
 		done
 	else
-		echo '<tr><td class=mute colspan=4>none: press <b>Fix address</b> next to a device above'
+		echo '<tr><td class=mute colspan=5>none: press <b>Fix address</b> next to a device above'
 	fi
 	echo '</table>'
 	cat <<EOF
@@ -663,16 +725,28 @@ page_clients() {
 <label>Address <input name=ip value="$(free_ip)" required></label>
 <label>Name <input name=name maxlength=32 placeholder=printer></label>
 <button>Add</button></form></details>
+<dialog id=hours><form method=post action=/clients><input type=hidden name=action value=block>
+<input type=hidden name=mac id=h-mac><input type=hidden name=mode value=sched><h2 id=h-title></h2>
+<p class=note>No internet for this device in these hours, every day. It still reaches the router.</p>
+<div class=btns><label>from <input type=time name=from id=h-from value="22:00" required></label>
+<label>to <input type=time name=to id=h-to value="07:00" required></label></div>
+<div class=btns><button>Save</button><button type=submit class=alt onclick="this.form.mode.value='none';this.form.from.required=this.form.to.required=false">No hours</button>
+<button type=button class=alt onclick="this.closest('dialog').close()">Cancel</button></div>
+</form></dialog>
 <dialog id=fix><form method=post action=/clients><input type=hidden name=action value=add>
 <input type=hidden name=mac id=f-mac><h2>Fixed address</h2>
 <p class=note id=f-note></p>
 <label>Name <input name=name id=f-name maxlength=32></label>
-<label>Address <input name=ip value="$(free_ip)" required></label>
-<p class=note>Outside the automatic range $LOCAL_NET.$DHCP_FIRST&ndash;$DHCP_LAST. The device moves to it the next time it reconnects.</p>
+<label>Address <input name=ip id=f-ip value="$(free_ip)" required></label>
+<p class=note>Below .$DHCP_FIRST (the automatic range is .$DHCP_FIRST&ndash;.$DHCP_LAST), in the device's own network. The device moves to it the next time it reconnects.</p>
 <div class=btns><button>Save</button><button type=button class=alt onclick="this.closest('dialog').close()">Cancel</button></div>
 </form></dialog>
 <script>
-function fix(b){document.getElementById('f-mac').value=b.dataset.mac;document.getElementById('f-note').textContent=b.dataset.mac;
+function hours(b){const d=document.getElementById('hours');document.getElementById('h-mac').value=b.dataset.mac;
+ document.getElementById('h-title').textContent=b.dataset.name+': no internet';
+ if(b.dataset.from){document.getElementById('h-from').value=b.dataset.from;document.getElementById('h-to').value=b.dataset.to}d.showModal()}
+const freeip={"$LOCAL_NET":"$(free_ip)","${LOCAL_NET%.*}.$(( ${LOCAL_NET##*.} + 1 ))":"$(free_ip ${LOCAL_NET%.*}.$(( ${LOCAL_NET##*.} + 1 )))"};
+function fix(b){const n=b.dataset.ip.replace(/\.[0-9]+$/,'');if(freeip[n])document.getElementById('f-ip').value=freeip[n];document.getElementById('f-mac').value=b.dataset.mac;document.getElementById('f-note').textContent=b.dataset.mac;
  document.getElementById('f-name').value=b.dataset.name;document.getElementById('fix').showModal()}
 </script>
 EOF
@@ -687,7 +761,7 @@ EOF
 # passwords.  The LAN address is not in it (that is in the flash).
 page_backup() {
 	echo "# H108N settings backup, $(date '+%Y-%m-%d %H:%M')"
-	for f in settings static allowlist blocklist; do
+	for f in settings static blocks allowlist blocklist; do
 		[ -f $D/$f ] || continue
 		echo "[$f]"; grep -v '^\[' $D/$f
 	done
@@ -702,16 +776,17 @@ page_backup() {
 restore() {
 	T=$R/restore; rm -rf $T; mkdir -p $T
 	printf '%s\n' "$FORM_data" | tr -d '\r' | awk -v t=$T '
-	/^\[(settings|static|allowlist|blocklist|ap\.psk|sta\.psk)\]$/ { f = t "/" substr($0, 2, length($0) - 2); printf "" > f; next }
+	/^\[(settings|static|blocks|allowlist|blocklist|ap\.psk|sta\.psk)\]$/ { f = t "/" substr($0, 2, length($0) - 2); printf "" > f; next }
 	/^\[/ { f = ""; next }
 	f != "" && $0 != "" { print >> f }'
 	ls $T | grep -q . || { errmsg 'No settings found in that text.'; return; }
 	bad=
 	if [ -f $T/settings ]; then
-		grep -v -E "^(#.*|(UPLINK|UPLINK_LAN_GW|UPLINK_PORT|UPLINK_STA_SSID|UPLINK_STA_DEV|AP_ENABLE|AP_SSID|AP_CHANNEL|LOCAL_NET|DHCP_FIRST|DHCP_LAST|ADBLOCK|ADBLOCK_LIST)='[^'\\\\\`\$]*')$" \
+		grep -v -E "^(#.*|(UPLINK|UPLINK_LAN_GW|UPLINK_PORT|UPLINK_STA_SSID|UPLINK_STA_DEV|AP_ENABLE|AP_SSID|AP_CHANNEL|AP_SCHED|AP_OFF|AP_ON|LOCAL_NET|DHCP_FIRST|DHCP_LAST|ADBLOCK|ADBLOCK_LIST)='[^'\\\\\`\$]*')$" \
 		    $T/settings | grep -q . && bad="$bad settings"
 	fi
 	[ -f $T/static ] && awk '$1 !~ /^([0-9a-f][0-9a-f]:){5}[0-9a-f][0-9a-f]$/ || $2 !~ /^[0-9.]+$/ || $3 !~ /^[A-Za-z0-9-]*$/ || NF > 3 {b = 1} END {exit !b}' $T/static && bad="$bad static"
+	[ -f $T/blocks ] && grep -v -E '^([0-9a-f]{2}:){5}[0-9a-f]{2} (pause|[0-2][0-9]:[0-5][0-9] [0-2][0-9]:[0-5][0-9])$' $T/blocks | grep -q . && bad="$bad blocks"
 	for f in allowlist blocklist; do
 		[ -f $T/$f ] && grep -v -E '^[a-z0-9_-]+(\.[a-z0-9_-]+)+$' $T/$f | grep -q . && bad="$bad $f"
 	done

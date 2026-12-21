@@ -1,0 +1,82 @@
+#!/mnt/bin/sh
+#
+# sched -- time rules, run once a minute by "collect".
+#
+#   Wi-Fi: with AP_SCHED=1 the access point is off from AP_OFF to AP_ON
+#   (HH:MM, the window may cross midnight).
+#
+#   Devices: /mnt/etc/h108n/blocks, one line per device with a fixed
+#   address:  mac pause             no internet until removed
+#             mac HH:MM HH:MM       no internet in that window, every day
+#   The addresses come from /mnt/etc/h108n/static.  Blocked devices keep
+#   reaching the router itself (DHCP, DNS, this web page); npf table
+#   "blocked" holds them (see gen_npf in apply).
+#
+#   sched now       apply at once (after the web page changed something)
+
+PATH=/sbin:/usr/sbin:/bin:/usr/bin:/mnt/sbin:/mnt/usr/sbin:/mnt/bin:/mnt/usr/bin
+export PATH
+D=/mnt/etc/h108n
+R=/tmp/h108n
+. $D/settings.default
+[ -f $D/settings ] && . $D/settings
+
+log() { echo "$(date '+%H:%M:%S') $*" >> $R/log; }
+
+# minutes since midnight of HH:MM
+mins() {
+	h=${1%:*} m=${1#*:}
+	echo $(( ${h#0} * 60 + ${m#0} ))
+}
+# is now ($1) inside [from $2, to $3)?
+inside() {
+	f=$(mins $2) t=$(mins $3)
+	if [ $f -le $t ]; then
+		[ $1 -ge $f ] && [ $1 -lt $t ]
+	else
+		[ $1 -ge $f ] || [ $1 -lt $t ]
+	fi
+}
+
+now=$(mins $(date +%H:%M))
+
+# ---- Wi-Fi access point --------------------------------------------
+# apply leaves $R/ap.on when it runs the access point
+if [ -f $R/ap.on ]; then
+	off=
+	[ "$AP_SCHED" = 1 ] && inside $now "$AP_OFF" "$AP_ON" && off=1
+	if [ -n "$off" ] && [ ! -f $R/ap.sleep ]; then
+		pkill -x hostapd 2>/dev/null
+		ifconfig rtwe0 down
+		touch $R/ap.sleep
+		log "Wi-Fi off by schedule (until $AP_ON)"
+	elif [ -z "$off" ] && [ -f $R/ap.sleep ]; then
+		ifconfig rtwe0 up
+		hostapd -B $R/hostapd.conf >/dev/null 2>&1
+		rm -f $R/ap.sleep
+		log "Wi-Fi on by schedule"
+	fi
+fi
+
+# ---- devices ---------------------------------------------------------
+want=
+if [ -s $D/blocks ] && [ -s $D/static ]; then
+	while read mac a b; do
+		case "$mac" in ''|'#'*) continue ;; esac
+		if [ "$a" = pause ] || { [ -n "$b" ] && inside $now "$a" "$b"; }; then
+			ip=$(awk -v m="$mac" '$1 == m {print $2; exit}' $D/static)
+			[ -n "$ip" ] && want="$want $ip"
+		fi
+	done < $D/blocks
+fi
+want=$(echo $(echo $want | tr ' ' '\n' | sort -u))	# one line, single spaces
+have=$(cat $R/blocked 2>/dev/null)
+if [ "$want" != "$have" ] || [ "$1" = now ]; then
+	npfctl table blocked flush >/dev/null 2>&1
+	for ip in $want; do
+		npfctl table blocked add $ip >/dev/null 2>&1
+	done
+	echo "$want" > $R/blocked
+	[ "$want" != "$have" ] && log "internet blocked for: ${want:-nobody}"
+fi
+exit 0
