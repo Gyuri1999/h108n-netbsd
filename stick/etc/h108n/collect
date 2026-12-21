@@ -6,6 +6,7 @@
 #
 # One line per sample, raw counters (the page computes the rates):
 #   time cpu_busy cpu_total wifi_rx wifi_tx lan_rx lan_tx wan_rx wan_tx
+#   (wan: the WAN port plus the USB Wi-Fi adapter)
 #   dns_queries dns_blocked
 # Counters restart from zero when the router reboots; the page treats a
 # counter that went down as a restart.  A week of samples is kept.
@@ -25,8 +26,12 @@ while :; do
 	busy=$(($1 + $2 + $3 + $4))
 	tot=$((busy + $5))
 	net=$(netstat -ibn | awk '$3 ~ /^<Link/ { v[$1] = $(NF-1) " " $NF }
-	    END { for (i = 1; i <= 3; i++) { k = i == 1 ? "rtwe0" : i == 2 ? "rtsw0" : "rtsw1"
-		printf "%s%s", (i > 1 ? " " : ""), (k in v ? v[k] : "0 0") } }')
+	    END { for (i = 1; i <= 2; i++) { k = i == 1 ? "rtwe0" : "rtsw0"
+		printf "%s ", (k in v ? v[k] : "0 0") }
+		# uplink: WAN port and/or USB Wi-Fi adapter
+		split(("rtsw1" in v ? v["rtsw1"] : "0 0"), a, " ")
+		split(("rtwu0" in v ? v["rtwu0"] : "0 0"), b, " ")
+		printf "%.0f %.0f", a[1] + b[1], a[2] + b[2] }')
 	blocked=0
 	dns=$(unbound-control -c $R/unbound.conf stats_noreset 2>/dev/null |
 	    awk -F= '$1 == "total.num.queries" { q = $2 } END { printf "%d", q }')

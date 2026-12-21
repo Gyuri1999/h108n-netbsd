@@ -19,6 +19,19 @@ export PATH
 [ -f $D/settings ] && . $D/settings
 
 mkdir -p $R /tmp/hostapd
+# second /24 for the access point when the USB adapter is the uplink
+AP_NET=${LOCAL_NET%.*}.$(( ${LOCAL_NET##*.} + 1 ))
+DHCP_NETS=$LOCAL_NET
+
+# radio that joins another Wi-Fi: the USB adapter (rtwu0) when it is there,
+# so the built-in radio stays free for the access point
+sta_if() {
+	if [ "$UPLINK_STA_DEV" != internal ] && ifconfig rtwu0 >/dev/null 2>&1; then
+		echo rtwu0
+	else
+		echo rtwe0
+	fi
+}
 # The router's own LAN address (the ramdisk's /etc/h108n.conf may change it)
 LANIP=$(sed -n 's/^IPADDR=//p' /etc/h108n.conf 2>/dev/null)
 : ${LANIP:=192.168.1.250}
@@ -52,6 +65,8 @@ stop_all() {
 	ifconfig rtwe0 down 2>/dev/null
 	noaddr rtwe0
 	ifconfig rtwe0 -mediaopt hostap 2>/dev/null
+	ifconfig rtwu0 down 2>/dev/null; noaddr rtwu0 2>/dev/null
+	ifconfig rtsw0 inet $AP_NET.1 delete 2>/dev/null
 	ifconfig rtsw0 inet $LOCAL_NET.1 delete 2>/dev/null
 	ifconfig bridge0 destroy 2>/dev/null
 	noaddr rtsw1 2>/dev/null; ifconfig rtsw1 down 2>/dev/null
@@ -98,22 +113,27 @@ gen_dhcpd() {
 authoritative;
 default-lease-time 3600;
 max-lease-time 14400;
-subnet $LOCAL_NET.0 netmask 255.255.255.0 {
-	range $LOCAL_NET.$DHCP_FIRST $LOCAL_NET.$DHCP_LAST;
-	option routers $LOCAL_NET.1;
-	option domain-name-servers $LOCAL_NET.1;
-	option broadcast-address $LOCAL_NET.255;
+EOT
+	for n in $DHCP_NETS; do
+		cat <<EOT
+subnet $n.0 netmask 255.255.255.0 {
+	range $n.$DHCP_FIRST $n.$DHCP_LAST;
+	option routers $n.1;
+	option domain-name-servers $n.1;
+	option broadcast-address $n.255;
 }
 EOT
+	done
 	[ -f $D/static ] && awk 'NF >= 2 && $1 !~ /^#/ {
 		printf "host h%d { hardware ethernet %s; fixed-address %s; }\n", NR, $1, $2 }' $D/static
 	} > $R/dhcpd.conf
 }
 
-start_dhcpd() {	# $1: interface
+start_dhcpd() {	# $1: interface(s)
 	echo "$1" > $R/dhcp.if
+	echo "$DHCP_NETS" > $R/dhcp.nets
 	gen_dhcpd && touch $L &&
-	    dhcpd -q -cf $R/dhcpd.conf -lf $L -pf /tmp/dhcpd.pid "$1"
+	    dhcpd -q -cf $R/dhcpd.conf -lf $L -pf /tmp/dhcpd.pid $1
 }
 
 # history sampler for the web interface (one copy)
@@ -138,13 +158,17 @@ set_clock() {
 
 # $1: interface toward the internet, $2: its address
 gen_npf() {
-	cat > $R/npf.conf <<EOT
-set bpf.jit off;
-map $1 dynamic $LOCAL_NET.0/24 -> $2
+	{
+	echo "set bpf.jit off;"
+	for n in $DHCP_NETS; do
+		echo "map $1 dynamic $n.0/24 -> $2"
+	done
+	cat <<EOT
 group default {
 	pass stateful all
 }
 EOT
+	} > $R/npf.conf
 }
 
 # $1: upstream DNS server.  Base config on the stick, with the forwarder,
@@ -167,7 +191,7 @@ gen_unbound() {
 	}' /mnt/etc/unbound/unbound.conf > $R/unbound.conf
 }
 
-start_local() {	# $1 local interface, $2 uplink interface, $3 upstream DNS
+start_local() {	# $1 local interface(s), $2 uplink interface, $3 upstream DNS
 	sysctl -qw net.inet.ip.forwarding=1
 	a=$(ifconfig "$2" | awk '$1 == "inet" { sub(/\/.*/, "", $2); print $2; exit }')
 	# at boot the LAN address is not set yet: use the one it will get
@@ -222,15 +246,30 @@ start_port_uplink() {
 start_wifi_uplink() {
 	# The upstream Wi-Fi is likely the same 192.168.1.0/24: the LAN side
 	# keeps 192.168.2.250 (management) and $LOCAL_NET.1 only.
+	sta=$(sta_if)
 	ifconfig rtsw0 inet $LANIP delete 2>/dev/null
-	ifconfig rtwe0 mode 11g up
-	gen_wpa && wpa_supplicant -B -q -D bsd -i rtwe0 -c $R/wpa_supplicant.conf
-	dhcpcd -q -w -t 40 rtwe0 >/dev/null 2>&1	# address first: NAT needs it
+	if [ $sta = rtwu0 ]; then
+		ifconfig rtwu0 up	# 2.4 or 5 GHz, whichever answers best
+	else
+		ifconfig rtwe0 mode 11g up
+	fi
+	gen_wpa && wpa_supplicant -B -q -D bsd -i $sta -c $R/wpa_supplicant.conf
+	dhcpcd -q -w -t 40 $sta >/dev/null 2>&1	# address first: NAT needs it
 	ifconfig rtsw0 inet $LOCAL_NET.1/24 alias
+	locals=rtsw0 ap=
+	# USB adapter uplink: the built-in radio is free for the access point,
+	# on a /24 of its own
+	if [ $sta = rtwu0 ] && [ "$AP_ENABLE" = 1 ] && [ -s $D/ap.psk ]; then
+		ifconfig rtwe0 mode 11g mediaopt hostap chan $AP_CHANNEL up
+		ifconfig rtwe0 inet $AP_NET.1/24
+		gen_hostapd && hostapd -B $R/hostapd.conf >/dev/null
+		locals="rtsw0 rtwe0" DHCP_NETS="$LOCAL_NET $AP_NET"
+		ap=", Wi-Fi \"$AP_SSID\" on $AP_NET.0/24"
+	fi
 	dns=$(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf 2>/dev/null)
 	[ -n "$dns" ] || dns=$(route -n get default 2>/dev/null | awk '/gateway:/ {print $2}')
-	start_local rtsw0 rtwe0 "${dns:-9.9.9.9}"
-	log "internet from Wi-Fi \"$UPLINK_STA_SSID\", LAN clients on $LOCAL_NET.0/24"
+	start_local "$locals" $sta "${dns:-9.9.9.9}"
+	log "internet from Wi-Fi \"$UPLINK_STA_SSID\" ($sta), LAN clients on $LOCAL_NET.0/24$ap"
 }
 
 status() {
@@ -253,6 +292,7 @@ case "$1" in
 status)	status; exit 0 ;;
 dhcp)	pkill -x dhcpd 2>/dev/null; sleep 1
 	i=$(cat $R/dhcp.if 2>/dev/null)
+	DHCP_NETS=$(cat $R/dhcp.nets 2>/dev/null || echo $LOCAL_NET)
 	[ -n "$i" ] && start_dhcpd "$i"
 	exit 0 ;;
 boot)	devnodes; date +%s > $R/boot; set_clock ;;

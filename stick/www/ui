@@ -67,7 +67,7 @@ is_psk() {
 write_settings() {
 	{
 		echo "# written by the web interface"
-		for v in UPLINK UPLINK_LAN_GW UPLINK_PORT UPLINK_STA_SSID AP_ENABLE AP_SSID \
+		for v in UPLINK UPLINK_LAN_GW UPLINK_PORT UPLINK_STA_SSID UPLINK_STA_DEV AP_ENABLE AP_SSID \
 		    AP_CHANNEL LOCAL_NET DHCP_FIRST DHCP_LAST ADBLOCK; do
 			eval "printf '%s=%s\n' $v \"'\$$v'\""
 		done
@@ -88,7 +88,7 @@ page_api() {
 	    /bytes per page/ {ps=$1} /pages managed/ {m=$1}
 	    /pages free$/ {f=$1} END {printf "%d,%d", m*ps, f*ps}')
 	swap=$(swapctl -lk 2>/dev/null | awk 'NR>1 {t+=$2; u+=$3} END {printf "%d,%d", t*1024, u*1024}')
-	nets=$(netstat -ibn | awk '$3 ~ /^<Link/ && ($1=="rtsw0" || $1=="rtwe0") {
+	nets=$(netstat -ibn | awk '$3 ~ /^<Link/ && ($1=="rtsw0" || $1=="rtwe0" || $1=="rtwu0") {
 	    printf "%s\"%s\":[%s,%s]", n++ ? "," : "", $1, $(NF-1), $NF }')
 	sta=$(wlanctl rtwe0 2>/dev/null | awk '/assoc-id/ && $2 != 0 {n++} END {print n+0}')
 	leases=$(awk '/^lease/ {ip=$2} /binding state active/ {a[ip]=1}
@@ -119,10 +119,11 @@ page_dash() {
 <p class=note id=t-mem></p><div class=bar><i id=b-swap class=alt></i></div><p class=note id=t-swap></p></div>
 <div class=chart><h2>Wi-Fi traffic <em id=l-wi></em></h2><svg id=g-wi viewBox="0 0 300 100" preserveAspectRatio=none></svg></div>
 <div class=chart><h2>LAN traffic <em id=l-lan></em></h2><svg id=g-lan viewBox="0 0 300 100" preserveAspectRatio=none></svg></div>
+<div class=chart id=c-usb hidden><h2>USB Wi-Fi (internet) <em id=l-usb></em></h2><svg id=g-usb viewBox="0 0 300 100" preserveAspectRatio=none></svg></div>
 </section>
 <p class=legend><i class=rx></i> received <i class=tx></i> sent &middot; last 4 minutes, every 2 s</p>
 <script>
-const N=120, H={cpu:[],wirx:[],witx:[],lanrx:[],lantx:[]}; let last=null;
+const N=120, H={cpu:[],wirx:[],witx:[],lanrx:[],lantx:[],usbrx:[],usbtx:[]}; let last=null;
 const $=id=>document.getElementById(id);
 function bits(b){const u=['bit/s','kbit/s','Mbit/s'];let i=0;while(b>=1000&&i<2){b/=1000;i++}return b.toFixed(b<10&&i?1:0)+' '+u[i]}
 function bytes(b){const u=['B','KB','MB','GB'];let i=0;while(b>=1024&&i<3){b/=1024;i++}return b.toFixed(i>1?1:0)+' '+u[i]}
@@ -136,12 +137,14 @@ async function tick(){
  if(last){const dt=j.now-last.now||2;
   const c=j.cpu.map((v,i)=>v-last.cpu[i]), tot=c.reduce((a,b)=>a+b,0)||1, busy=100*(tot-c[4])/tot;
   push(H.cpu,busy); $('l-cpu').textContent=busy.toFixed(0)+'%';
-  for(const [k,n] of [['wi','rtwe0'],['lan','rtsw0']]){const a=j.net[n],b=last.net[n]; if(!a||!b)continue;
+  $('c-usb').hidden=!j.net.rtwu0;
+  for(const [k,n] of [['wi','rtwe0'],['lan','rtsw0'],['usb','rtwu0']]){const a=j.net[n],b=last.net[n]; if(!a||!b)continue;
    const rx=Math.max(0,(a[0]-b[0])*8/dt), tx=Math.max(0,(a[1]-b[1])*8/dt);
    push(H[k+'rx'],rx); push(H[k+'tx'],tx); $('l-'+k).textContent='↓ '+bits(rx)+'  ↑ '+bits(tx)}
   draw('g-cpu',[{d:H.cpu,c:'cpu',top:()=> '100%'}],100);
   draw('g-wi',[{d:H.wirx,c:'rx'},{d:H.witx,c:'tx',top:bits}]);
   draw('g-lan',[{d:H.lanrx,c:'rx'},{d:H.lantx,c:'tx',top:bits}]);
+  if(j.net.rtwu0)draw('g-usb',[{d:H.usbrx,c:'rx'},{d:H.usbtx,c:'tx',top:bits}]);
  }
  last=j;
  $('c-inet').textContent=j.gateway?'Connected':'No route'; $('c-inet').className=j.gateway?'ok':'err';
@@ -204,7 +207,10 @@ EOF
 page_internet() {
 	head_ Internet internet
 	echo '<h1>Internet source</h1>'
-	if [ "$REQUEST_METHOD" = POST ]; then
+	if [ "$REQUEST_METHOD" = POST ] && [ "$FORM_action" = stadev ]; then
+		case "$FORM_stadev" in auto|internal) UPLINK_STA_DEV=$FORM_stadev; write_settings
+			[ "$UPLINK" = wifi ] && apply_later; msg 'Saved.' ;; esac
+	elif [ "$REQUEST_METHOD" = POST ]; then
 		ok=1
 		case "$FORM_uplink" in lan|wifi|port) ;; *) errmsg 'Pick a source.'; ok= ;; esac
 		if [ "$FORM_uplink" = port ]; then
@@ -240,17 +246,29 @@ page_internet() {
 <section class=cards><div class=card><span>Now using</span><b class=small>$cur</b>
 <small>$(route -n get default >/dev/null 2>&1 && echo 'internet route up' || echo 'no internet route yet')</small></div></section>
 <h2>Join a Wi-Fi network <em><form class=inline method=post action=/scan><button class=alt>Scan again</button></form></em></h2>
-<p class=note>The router connects to the network you pick and shares it on its LAN ports.
-Its own access point is off meanwhile (one radio). Manage it from the cable at http://192.168.2.250/.</p>
+$(if usb_sta; then echo "<p class=note>The USB Wi-Fi adapter joins the network you pick (2.4 or 5 GHz) and the router shares it
+on its LAN ports ($LOCAL_NET.0/24) and on its own Wi-Fi \"$(esc "$AP_SSID")\" (${LOCAL_NET%.*}.$(( ${LOCAL_NET##*.} + 1 )).0/24).</p>"
+else echo "<p class=note>The router connects to the network you pick and shares it on its LAN ports.
+Its own access point is off meanwhile (one radio): plug in a USB Wi-Fi adapter to have both. Manage it from the cable at http://192.168.2.250/.</p>"; fi)
+$(ifconfig rtwu0 >/dev/null 2>&1 && cat <<EOT
+<form method=post action=/internet class=inline><input type=hidden name=action value=stadev>
+<label class=row>Join with <select name=stadev onchange="this.form.submit()">
+<option value=auto $([ "$UPLINK_STA_DEV" != internal ] && echo selected)>the USB adapter (keeps the access point on)</option>
+<option value=internal $([ "$UPLINK_STA_DEV" = internal ] && echo selected)>the built-in radio</option></select></label></form>
+EOT
+)
 <div class=nets>
 EOF
 	if [ -s $R/scan.tab ]; then
 		webui -e < $R/scan.tab | awk -F'\t' -v cur="$( [ "$UPLINK" = wifi ] && esc "$UPLINK_STA_SSID")" '{
-			sig = $1 + 0; bars = sig >= 170 ? 4 : sig >= 163 ? 3 : sig >= 156 ? 2 : 1
+			sig = $1 + 0
+			# built-in radio: ~150..180; USB adapter: 0..100
+			if (sig > 100) bars = sig >= 170 ? 4 : sig >= 163 ? 3 : sig >= 156 ? 2 : 1
+			else bars = sig >= 45 ? 4 : sig >= 35 ? 3 : sig >= 25 ? 2 : 1
 			lock = ($4 ~ /P/) ? 1 : 0
 			printf "<button type=button class=\"net%s\" data-ssid=\"%s\" data-lock=%d onclick=\"join(this)\">", ($3 == cur ? " on" : ""), $3, lock
 			printf "<i class=\"sig s%d\"><b></b><b></b><b></b><b></b></i><span>%s</span>", bars, $3
-			printf "<small>%s%s</small></button>\n", (lock ? "&#128274; " : "open &middot; "), "ch " $2
+			printf "<small>%s%s%s</small></button>\n", (lock ? "&#128274; " : "open &middot; "), ($2 > 14 ? "5 GHz &middot; " : ""), "ch " $2
 		}'
 	else
 		echo '<p class=note>No list yet: press <b>Scan again</b> (the access point pauses for about 15 seconds).</p>'
@@ -294,12 +312,20 @@ EOF
 
 # net80211 scans only in station mode: stop the access point for a few
 # seconds, scan twice (channels are swept per request), put it back.
+usb_sta() { [ "$UPLINK_STA_DEV" != internal ] && ifconfig rtwu0 >/dev/null 2>&1; }
+
 page_scan() {
-	if [ "$REQUEST_METHOD" = POST ]; then
+	if [ "$REQUEST_METHOD" = POST ] && usb_sta; then
+		# the USB adapter scans 2.4 and 5 GHz; the access point keeps running
+		ifconfig rtwu0 up
+		{ ifconfig rtwu0 list scan; sleep 2; ifconfig rtwu0 list scan; } > $R/scan.raw 2>&1
+	elif [ "$REQUEST_METHOD" = POST ]; then
 		pkill -x hostapd 2>/dev/null; sleep 1
 		ifconfig rtwe0 down; ifconfig rtwe0 -mediaopt hostap; ifconfig rtwe0 -chan; ifconfig rtwe0 up
 		sleep 2
 		{ ifconfig rtwe0 list scan; sleep 1; ifconfig rtwe0 list scan; } > $R/scan.raw 2>&1
+	fi
+	if [ "$REQUEST_METHOD" = POST ]; then
 		# SSID is whatever comes before the BSSID column
 		awk 'match($0, /[0-9a-f][0-9a-f](:[0-9a-f][0-9a-f]){5}/) {
 			s = substr($0, 1, RSTART - 1); sub(/ +$/, "", s)
@@ -310,7 +336,7 @@ page_scan() {
 		END { for (s in best) printf "%s\t%s\t%s\t%s\n", best[s], ch[s], s, cap[s] }' $R/scan.raw |
 		    sort -rn > $R/scan.tab
 		cut -f3 $R/scan.tab > $R/scan
-		[ "$UPLINK" = wifi ] || $D/apply >/dev/null 2>&1 </dev/null &
+		usb_sta || [ "$UPLINK" = wifi ] || $D/apply >/dev/null 2>&1 </dev/null &
 	fi
 	REQUEST_METHOD=GET page_internet
 }
@@ -341,7 +367,7 @@ page_history() {
 <div class=chart><h2>Processor <em id=r-cpu></em></h2><svg id=g-cpu viewBox="0 0 600 150" preserveAspectRatio=none></svg><div class=axis></div></div>
 <div class=chart><h2>Wi-Fi traffic <em id=r-wi></em></h2><svg id=g-wi viewBox="0 0 600 150" preserveAspectRatio=none></svg><div class=axis></div></div>
 <div class=chart><h2>LAN traffic <em id=r-lan></em></h2><svg id=g-lan viewBox="0 0 600 150" preserveAspectRatio=none></svg><div class=axis></div></div>
-<div class=chart id=c-wan hidden><h2>WAN port traffic <em id=r-wan></em></h2><svg id=g-wan viewBox="0 0 600 150" preserveAspectRatio=none></svg><div class=axis></div></div>
+<div class=chart id=c-wan hidden><h2>Internet (WAN port, USB Wi-Fi) <em id=r-wan></em></h2><svg id=g-wan viewBox="0 0 600 150" preserveAspectRatio=none></svg><div class=axis></div></div>
 <div class=chart><h2>DNS per minute <em id=r-dns></em></h2><svg id=g-dns viewBox="0 0 600 150" preserveAspectRatio=none></svg><div class=axis></div></div>
 </section>
 <p class=legend><i class=rx></i> received <i class=tx></i> sent <i class=blk></i> blocked &middot;
