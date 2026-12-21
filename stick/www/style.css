@@ -73,3 +73,10 @@ dialog form { border:0; margin:0; max-width:none }
 dialog h2 { margin:0; color:var(--fg); font-size:1.15em }
 .btns { display:flex; gap:.6em }
 details { margin-top:1em } summary { cursor:pointer; margin-bottom:.6em }
+path { fill:none; stroke-width:1.6; vector-effect:non-scaling-stroke; stroke-linejoin:round }
+path.rx { stroke:var(--rx) } path.tx { stroke:var(--tx) } path.cpu { stroke:var(--cpu) } path.blk { stroke:var(--err) }
+line.cur { stroke:var(--mute); stroke-dasharray:3 3; vector-effect:non-scaling-stroke }
+.axis { display:flex; justify-content:space-between; color:var(--mute); font-size:.75em; margin-top:.2em }
+.legend i.blk { background:var(--err) }
+h1 .rng { float:right; display:flex; gap:.3em } h1 .rng button { font-size:.6em; padding:.35em .9em }
+.charts > div > table { margin-bottom:.5em }

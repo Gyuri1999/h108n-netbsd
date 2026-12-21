@@ -5,6 +5,7 @@
 #   apply boot      first start (from /etc/h108n.conf at boot)
 #   apply           stop everything this script runs, regenerate, start
 #   apply status    print the state as shell variables (for the web UI)
+#   apply dhcp      only rewrite dhcpd.conf (static addresses) and restart dhcpd
 #
 # Runs from the USB stick with the stick's own sh (not the ramdisk's).
 
@@ -44,6 +45,7 @@ stop_all() {
 	for p in dhcpd unbound hostapd wpa_supplicant; do
 		pkill -x $p 2>/dev/null
 	done
+	rm -f $R/dns.log $R/dns.base	# unbound's counters start again too
 	pkill dhcpcd 2>/dev/null	# its processes are named "dhcpcd: rtwe0 [ip4]"
 	sleep 1
 	npfctl stop >/dev/null 2>&1
@@ -89,9 +91,10 @@ gen_wpa() {
 	chmod 600 $R/wpa_supplicant.conf
 }
 
-# $1: interface the local network is on
+# Fixed addresses: /mnt/etc/h108n/static, "mac address name" per line
 gen_dhcpd() {
-	cat > $R/dhcpd.conf <<EOT
+	{
+	cat <<EOT
 authoritative;
 default-lease-time 3600;
 max-lease-time 14400;
@@ -102,6 +105,22 @@ subnet $LOCAL_NET.0 netmask 255.255.255.0 {
 	option broadcast-address $LOCAL_NET.255;
 }
 EOT
+	[ -f $D/static ] && awk 'NF >= 2 && $1 !~ /^#/ {
+		printf "host h%d { hardware ethernet %s; fixed-address %s; }\n", NR, $1, $2 }' $D/static
+	} > $R/dhcpd.conf
+}
+
+start_dhcpd() {	# $1: interface
+	echo "$1" > $R/dhcp.if
+	gen_dhcpd && touch $L &&
+	    dhcpd -q -cf $R/dhcpd.conf -lf $L -pf /tmp/dhcpd.pid "$1"
+}
+
+# history sampler for the web interface (one copy)
+start_collect() {
+	pid=$(cat $R/collect.pid 2>/dev/null)
+	[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && return
+	$D/collect </dev/null >/dev/null 2>&1 &
 }
 
 # $1: interface toward the internet, $2: its address
@@ -123,6 +142,9 @@ gen_unbound() {
 	/forward-addr:/ { print "\tforward-addr: " dns; next }
 	/include:/ { if (ab != 1) printf "#"; print; next }
 	/pidfile:/ { print "\tpidfile: \"/tmp/unbound.pid\""; next }
+	# blocked names go to a log in /tmp for the statistics page
+	/logfile:/ { print "\tlogfile: \"/tmp/h108n/dns.log\""
+		print "\tlog-local-actions: yes"; next }
 	{ print }
 	END {
 		print "remote-control:"
@@ -142,8 +164,7 @@ start_local() {	# $1 local interface, $2 uplink interface, $3 upstream DNS
 	fi
 	gen_npf "$2" "$a" && npfctl reload $R/npf.conf >/dev/null && npfctl start >/dev/null
 	gen_unbound "$3" && unbound -c $R/unbound.conf
-	gen_dhcpd && touch $L &&
-	    dhcpd -q -cf $R/dhcpd.conf -lf $L -pf /tmp/dhcpd.pid "$1"
+	start_dhcpd "$1"
 }
 
 start_lan_uplink() {
@@ -217,9 +238,14 @@ fi
 
 case "$1" in
 status)	status; exit 0 ;;
+dhcp)	pkill -x dhcpd 2>/dev/null; sleep 1
+	i=$(cat $R/dhcp.if 2>/dev/null)
+	[ -n "$i" ] && start_dhcpd "$i"
+	exit 0 ;;
 boot)	devnodes; date +%s > $R/boot ;;
 *)	devnodes; stop_all ;;
 esac
+start_collect
 case "$UPLINK" in
 wifi)	start_wifi_uplink ;;
 port)	start_port_uplink ;;

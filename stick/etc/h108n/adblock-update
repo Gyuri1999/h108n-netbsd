@@ -1,16 +1,39 @@
 #!/mnt/bin/sh
-# Download the StevenBlack unified hosts list and turn it into unbound
-# local zones (/mnt/etc/unbound/blocklist.conf), then reload unbound.
-# Names in /mnt/etc/h108n/allowlist (one per line) are never blocked.
+# Block list for the DNS server (/mnt/etc/unbound/blocklist.conf).
+#
+#   adblock-update          download the StevenBlack unified hosts list,
+#                           then build and reload
+#   adblock-update build    build again from the last download (after the
+#                           allow or block list changed) and reload;
+#                           "build noreload" only rewrites the file
+#
+# /mnt/etc/h108n/allowlist: names never blocked (one per line); a name under
+#   a blocked domain gets a "transparent" zone of its own.
+# /mnt/etc/h108n/blocklist: names blocked on top of the downloaded list.
 PATH=/sbin:/usr/sbin:/bin:/usr/bin:/mnt/sbin:/mnt/usr/sbin:/mnt/bin:/mnt/usr/bin
 U=https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts
+B=/mnt/etc/unbound
+SRC=$B/hosts.src
 T=/mnt/tmp/adblock.$$
 mkdir -p /mnt/tmp
-echo "$(date '+%H:%M:%S') downloading $U"
-ftp -V -o $T.hosts "$U" || { echo "download failed"; rm -f $T.*; exit 1; }
-echo "$(date '+%H:%M:%S') converting"
-awk -v allow=/mnt/etc/h108n/allowlist '
-BEGIN { while ((getline a < allow) > 0) ok[tolower(a)] = 1 }
+
+if [ "$1" != build ]; then
+	echo "$(date '+%H:%M:%S') downloading $U"
+	ftp -V -o $T.hosts "$U" || { echo "download failed"; rm -f $T.*; exit 1; }
+	mv $T.hosts $SRC
+fi
+if [ ! -f $SRC ]; then
+	# installs from before hosts.src was kept: rebuild from the list itself
+	sed -n 's/^local-zone: "\(.*\)\." always_nxdomain$/0.0.0.0 \1/p' \
+	    $B/blocklist.conf > $SRC
+fi
+
+echo "$(date '+%H:%M:%S') building the list"
+awk -v allow=/mnt/etc/h108n/allowlist -v own=/mnt/etc/h108n/blocklist '
+BEGIN {
+	while ((getline a < allow) > 0) { a = tolower(a); sub(/\.$/, "", a); if (a != "") ok[a] = 1 }
+	while ((getline a < own) > 0) { a = tolower(a); sub(/\.$/, "", a); if (a != "" && !(a in ok)) { dom[a] = 1; mine++ } }
+}
 { sub(/#.*/, "") }
 ($1 == "0.0.0.0" || $1 == "127.0.0.1") && NF >= 2 {
 	for (i = 2; i <= NF; i++) {
@@ -31,11 +54,14 @@ END {
 		}
 		if (!covered) { keep[++k] = d }
 	}
-	printf "# StevenBlack/hosts (unified), %d domains (%d after parent folding)\n", n, k
+	printf "# StevenBlack/hosts (unified), %d domains (%d after parent folding), %d of your own\n", n, k, mine
 	for (i = 1; i <= k; i++) printf "local-zone: \"%s.\" always_nxdomain\n", keep[i]
-}' $T.hosts > $T.conf || { echo "conversion failed"; rm -f $T.*; exit 1; }
+	for (a in ok) printf "local-zone: \"%s.\" transparent\n", a
+}' $SRC > $T.conf || { echo "build failed"; rm -f $T.*; exit 1; }
 head -n 1 $T.conf
-mv $T.conf /mnt/etc/unbound/blocklist.conf && rm -f $T.hosts
+mv $T.conf $B/blocklist.conf
+# "build noreload": the web page already changed the running server
+[ "$2" = noreload ] && { echo "$(date '+%H:%M:%S') done"; exit 0; }
 echo "$(date '+%H:%M:%S') restarting the DNS server"
 unbound-control -c /tmp/h108n/unbound.conf reload >/dev/null 2>&1 || /mnt/etc/h108n/apply >/dev/null 2>&1
 echo "$(date '+%H:%M:%S') done"

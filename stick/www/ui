@@ -28,6 +28,7 @@ head_() {
 <title>H108N: $1</title><link rel=stylesheet href=/style.css></head><body>
 <header><a class=brand href=/>H108N<small>NetBSD router</small></a><nav>
 <a href=/ $([ "$2" = dash ] && echo class=on)>Dashboard</a>
+<a href=/history $([ "$2" = history ] && echo class=on)>History</a>
 <a href=/clients $([ "$2" = clients ] && echo class=on)>Devices</a>
 <a href=/internet $([ "$2" = internet ] && echo class=on)>Internet</a>
 <a href=/wifi $([ "$2" = wifi ] && echo class=on)>Wi-Fi</a>
@@ -158,25 +159,6 @@ EOF
 	foot
 }
 
-page_clients() {
-	head_ Devices clients
-	echo '<h1>Devices</h1><h2>Addresses handed out (DHCP)</h2>'
-	echo '<table><tr><th>Name<th>Address<th>Hardware address<th>Lease ends'
-	awk '
-	/^lease/ {ip=$2; n=""; m=""; e=""; act=0}
-	/hardware ethernet/ {m=$3; sub(/;/,"",m)}
-	/client-hostname/ {n=$2; gsub(/[";]/,"",n)}
-	/^  ends/ {e=$3" "$4; sub(/;/,"",e)}
-	/binding state active/ {act=1}
-	/^}/ { if (act) row[ip]=n "\t" ip "\t" m "\t" e }
-	END { for (i in row) print row[i] }' /tmp/dhcpd.leases 2>/dev/null |
-	sort | webui -e | awk -F'\t' '{printf "<tr><td>%s<td>%s<td><code>%s</code><td>%s\n", ($1==""?"&ndash;":$1), $2, $3, $4}'
-	echo '</table>'
-	echo '<h2>Connected to the Wi-Fi</h2><pre>'
-	wlanctl rtwe0 2>/dev/null | grep -v "$(ifconfig rtwe0 | awk '/address:/ {print $2}')" | webui -e
-	echo '</pre>'
-	foot
-}
 
 page_wifi() {
 	head_ Wi-Fi wifi
@@ -333,9 +315,131 @@ page_scan() {
 	REQUEST_METHOD=GET page_internet
 }
 
+
+# ---- history (samples from etc/h108n/collect) ---------------------------
+# hist-h, hist-d, hist-w: the last hour, day or week as a JSON array of
+# sample rows (every 2nd minute for a day, every 10th for a week)
+page_histdata() {
+	case "$1" in h) s=3600 k=1 ;; d) s=86400 k=2 ;; *) s=604800 k=10 ;; esac
+	[ -f /mnt/var/h108n/history ] || { echo '[]'; return; }
+	awk -v since=$(( $(date +%s) - s )) -v k=$k 'BEGIN { OFS = ","; printf "[" }
+	    NF == 11 && $1 >= since && (n++ % k) == 0 { $1 = $1; printf "%s[%s]", sep, $0; sep = "," }
+	    END { print "]" }' /mnt/var/h108n/history
+}
+
+page_history() {
+	head_ History history
+	cat <<'EOF'
+<h1>History <em class=rng><button data-r=h class=alt>Hour</button><button data-r=d>Day</button><button data-r=w class=alt>Week</button></em></h1>
+<section class=cards>
+<div class=card><span>Wi-Fi traffic</span><b id=s-wi>&hellip;</b><small id=s-wi2></small></div>
+<div class=card><span>LAN traffic</span><b id=s-lan>&hellip;</b><small id=s-lan2></small></div>
+<div class=card><span>Processor, average</span><b id=s-cpu>&hellip;</b><small id=s-cpu2></small></div>
+<div class=card><span>Ads blocked</span><b id=s-ads>&hellip;</b><small id=s-ads2></small></div>
+</section>
+<section class=charts>
+<div class=chart><h2>Processor <em id=r-cpu></em></h2><svg id=g-cpu viewBox="0 0 600 150" preserveAspectRatio=none></svg><div class=axis></div></div>
+<div class=chart><h2>Wi-Fi traffic <em id=r-wi></em></h2><svg id=g-wi viewBox="0 0 600 150" preserveAspectRatio=none></svg><div class=axis></div></div>
+<div class=chart><h2>LAN traffic <em id=r-lan></em></h2><svg id=g-lan viewBox="0 0 600 150" preserveAspectRatio=none></svg><div class=axis></div></div>
+<div class=chart id=c-wan hidden><h2>WAN port traffic <em id=r-wan></em></h2><svg id=g-wan viewBox="0 0 600 150" preserveAspectRatio=none></svg><div class=axis></div></div>
+<div class=chart><h2>DNS per minute <em id=r-dns></em></h2><svg id=g-dns viewBox="0 0 600 150" preserveAspectRatio=none></svg><div class=axis></div></div>
+</section>
+<p class=legend><i class=rx></i> received <i class=tx></i> sent <i class=blk></i> blocked &middot;
+one sample a minute, kept for a week on the USB stick &middot; move over a graph to read values</p>
+<script>
+const $=id=>document.getElementById(id), K={h:1,d:2,w:10}; let R='d', S=null;
+function bits(b){const u=['bit/s','kbit/s','Mbit/s'];let i=0;while(b>=1000&&i<2){b/=1000;i++}return b.toFixed(b<10&&i?1:0)+' '+u[i]}
+function bytes(b){const u=['B','KB','MB','GB'];let i=0;while(b>=1024&&i<3){b/=1024;i++}return b.toFixed(i>1?1:0)+' '+u[i]}
+function num(v){return v<10?v.toFixed(1):Math.round(v).toLocaleString()}
+function pct(v){return v.toFixed(0)+'%'}
+function when(t,long){const d=new Date(t*1000),hm=d.toTimeString().slice(0,5);
+ return R=='w'||long?d.toLocaleDateString(undefined,{weekday:'short'})+' '+hm:hm}
+function calc(j){
+ const gap=60*K[R]*3; S={t:[],cpu:[],wrx:[],wtx:[],lrx:[],ltx:[],arx:[],atx:[],q:[],b:[],sum:{}};
+ const cols=[['wrx',3],['wtx',4],['lrx',5],['ltx',6],['arx',7],['atx',8]]; let busy=0,tot=0;
+ for(const [n] of cols)S.sum[n]=0; S.sum.b=0; S.sum.q=0;
+ for(let i=1;i<j.length;i++){const a=j[i-1],b=j[i],dt=b[0]-a[0],cut=dt<=0||dt>gap;
+  const d=k=>cut||b[k]<a[k]?null:b[k]-a[k];
+  S.t.push(b[0]);
+  const db=d(1),dtot=d(2); S.cpu.push(db==null||dtot==null||!dtot?null:100*db/dtot);
+  if(db!=null&&dtot)busy+=db,tot+=dtot;
+  for(const [n,k] of cols){const v=d(k); S[n].push(v==null?null:v*8/dt); if(v!=null)S.sum[n]+=v}
+  const q=d(9),bl=d(10); S.q.push(q==null?null:q*60/dt); S.b.push(bl==null?null:bl*60/dt);
+  if(q!=null)S.sum.q+=q; if(bl!=null)S.sum.b+=bl}
+ S.avg=tot?100*busy/tot:0;
+}
+const C={cpu:{s:[['cpu','cpu']],f:pct,max:100},wi:{s:[['wrx','rx'],['wtx','tx']],f:bits},
+ lan:{s:[['lrx','rx'],['ltx','tx']],f:bits},wan:{s:[['arx','rx'],['atx','tx']],f:bits},
+ dns:{s:[['q','rx'],['b','blk']],f:num}};
+function draw(k){const c=C[k],svg=$('g-'+k),T=S.t;
+ if(!T.length){svg.innerHTML='<text x=8 y=20>no samples yet</text>';return}
+ const t0=T[0],t1=T[T.length-1]; c.m=c.max||Math.max(1e-9,...c.s.flatMap(([n])=>S[n].filter(v=>v!=null)));
+ const X=t=>(600*(t-t0)/((t1-t0)||1)).toFixed(1),Y=v=>(148-140*v/c.m).toFixed(1);
+ svg.innerHTML=c.s.map(([n,cl])=>{let p='',pen='M';S[n].forEach((v,i)=>{if(v==null){pen='M';return}p+=pen+X(T[i])+','+Y(v)+' ';pen='L'});
+  return `<path class=${cl} d="${p}"/>`}).join('')+'<line class=cur x1=-9 x2=-9 y1=0 y2=150 />';
+ svg.nextElementSibling.innerHTML=[0,1,2,3,4].map(i=>'<span>'+when(t0+(t1-t0)*i/4)+'</span>').join('');
+ $('r-'+k).textContent='max '+c.f(c.m)}
+function show(){
+ for(const k in C)draw(k);
+ const any=S.arx.some(v=>v)||S.atx.some(v=>v); $('c-wan').hidden=!any;
+ $('s-wi').textContent='↓ '+bytes(S.sum.wrx)+'  ↑ '+bytes(S.sum.wtx); $('s-wi2').textContent='rtwe0, this period';
+ $('s-lan').textContent='↓ '+bytes(S.sum.lrx)+'  ↑ '+bytes(S.sum.ltx); $('s-lan2').textContent='rtsw0, this period';
+ $('s-cpu').textContent=pct(S.avg); $('s-cpu2').textContent=S.t.length+' samples';
+ $('s-ads').textContent=Math.round(S.sum.b).toLocaleString();
+ $('s-ads2').textContent='of '+Math.round(S.sum.q).toLocaleString()+' DNS queries'}
+// one cursor across all graphs
+function hover(e){if(!S||!S.t.length)return;const r=e.currentTarget.getBoundingClientRect(),f=Math.min(1,Math.max(0,(e.clientX-r.left)/r.width));
+ const T=S.t,t=T[0]+f*(T[T.length-1]-T[0]);let lo=0,hi=T.length-1;while(lo<hi){const m=(lo+hi)>>1;if(T[m]<t)lo=m+1;else hi=m}
+ const x=(600*f).toFixed(1);
+ for(const k in C){const c=C[k],l=$('g-'+k).querySelector('line'); if(l){l.setAttribute('x1',x);l.setAttribute('x2',x)}
+  $('r-'+k).textContent=when(T[lo],1)+' · '+c.s.map(([n])=>S[n][lo]==null?'–':c.f(S[n][lo])).join(' / ')}}
+function leave(){if(S)for(const k in C){const l=$('g-'+k).querySelector('line');if(l)l.setAttribute('x1',-9),l.setAttribute('x2',-9);
+ $('r-'+k).textContent=C[k].m?'max '+C[k].f(C[k].m):''}}
+document.querySelectorAll('.charts svg').forEach(s=>{s.onmousemove=hover;s.onmouseleave=leave;
+ s.ontouchmove=e=>hover({currentTarget:s,clientX:e.touches[0].clientX})});
+async function load(r){R=r;document.querySelectorAll('.rng button').forEach(b=>b.className=b.dataset.r==r?'':'alt');
+ try{calc(await (await fetch('/hist-'+r,{cache:'no-store'})).json());show()}catch(e){$('s-wi').textContent='no answer'}}
+document.querySelectorAll('.rng button').forEach(b=>b.onclick=()=>load(b.dataset.r));
+load('d'); setInterval(()=>load(R),60000);
+</script>
+EOF
+	foot
+}
+
+# ---- ad blocking ---------------------------------------------------------
+uc() { unbound-control -c $R/unbound.conf "$@" >/dev/null 2>&1; }
+# a host name: letters, digits, - _ and dots, at least one dot
+is_domain() {
+	case "$1" in
+	''|*[!a-z0-9._-]*|.*|*.|*..*) return 1 ;;
+	*.*) [ ${#1} -le 253 ] ;;
+	*) return 1 ;;
+	esac
+}
+# list file $1: add or remove line $3 ($2 = add|del)
+listedit() {
+	touch $1
+	{ grep -v -x -F -e "$3" $1; [ $2 = add ] && echo "$3"; } > $1.tmp
+	mv $1.tmp $1
+}
+# names of the local devices, "ip name" per line
+devnames() {
+	{
+		awk '/^lease/ {ip=$2} /client-hostname/ {n=$2; gsub(/[";]/,"",n); if (n != "") print ip, n}' \
+		    /tmp/dhcpd.leases 2>/dev/null
+		[ -f $D/static ] && awk 'NF >= 3 {print $2, $3}' $D/static
+	}
+}
+rebuild_later() {
+	( $D/adblock-update build $1 >$R/adblock.log 2>&1 ) </dev/null >/dev/null 2>&1 &
+}
+
 page_adblock() {
 	head_ 'Ad blocking' adblock
 	echo '<h1>Ad blocking</h1>'
+	A=$D/allowlist B=$D/blocklist
+	name=$(printf '%s' "$FORM_name" | tr 'A-Z' 'a-z' | tr -d ' ')
+	name=${name%.}
 	if [ "$REQUEST_METHOD" = POST ]; then
 		case "$FORM_action" in
 		toggle)
@@ -343,25 +447,247 @@ page_adblock() {
 			write_settings && apply_later
 			msg 'Saved.' ;;
 		update)
-			( /mnt/etc/h108n/adblock-update >$R/adblock.log 2>&1 ) </dev/null >/dev/null 2>&1 &
+			( $D/adblock-update >$R/adblock.log 2>&1 ) </dev/null >/dev/null 2>&1 &
 			msg 'Downloading the list in the background; this takes a few minutes.' ;;
+		allow|unallow|block|unblock|check)
+			if ! is_domain "$name"; then
+				errmsg 'Give a name like ads.example.com.'
+			else case "$FORM_action" in
+			allow)	listedit $A add "$name"; listedit $B del "$name"
+				uc local_zone_remove "$name."; uc local_zone "$name." transparent
+				uc flush "$name"; rebuild_later noreload
+				msg "<b>$(esc "$name")</b> is allowed now." ;;
+			unallow) listedit $A del "$name"; uc local_zone_remove "$name."
+				rebuild_later
+				msg "<b>$(esc "$name")</b> is off the allow list; the list reloads in a minute." ;;
+			block)	listedit $B add "$name"; listedit $A del "$name"
+				uc local_zone_remove "$name."; uc local_zone "$name." always_nxdomain
+				uc flush "$name"; rebuild_later noreload
+				msg "<b>$(esc "$name")</b> is blocked now." ;;
+			unblock) listedit $B del "$name"; uc local_zone_remove "$name."
+				uc flush "$name"; rebuild_later noreload
+				msg "<b>$(esc "$name")</b> is off your block list." ;;
+			check)	CHECK=$name ;;
+			esac; fi ;;
 		esac
 	fi
+	if [ -n "$CHECK" ]; then
+		host -W 3 -t A "$CHECK" 127.0.0.1 >/dev/null 2>&1
+		z=$(awk -v n="$CHECK." '$7 == n && $5 == "always_nxdomain" {z = $4} END {print z}' $R/dns.log 2>/dev/null)
+		e=$(esc "$CHECK")
+		if [ -n "$z" ]; then
+			echo "<p class='note err'><b>$e</b> is blocked (by the entry <code>$(esc "${z%.}")</code>).</p>"
+			echo "<form class=inline method=post action=/adblock><input type=hidden name=action value=allow><input type=hidden name=name value=\"$e\"><button class=alt>Allow it</button></form>"
+		else
+			grep -q -x -F -e "$CHECK" $A 2>/dev/null && w=' (it is on your allow list)' || w=
+			echo "<p class='note ok'><b>$e</b> is not blocked$w.</p>"
+			echo "<form class=inline method=post action=/adblock><input type=hidden name=action value=block><input type=hidden name=name value=\"$e\"><button class=alt>Block it</button></form>"
+		fi
+	fi
 	n=$(sed -n 's/^# .*, \([0-9]*\) domains.*/\1/p' /mnt/etc/unbound/blocklist.conf 2>/dev/null)
-	z=$(grep -c '^local-zone' /mnt/etc/unbound/blocklist.conf 2>/dev/null)
+	q=$(unbound-control -c $R/unbound.conf stats_noreset 2>/dev/null | awk -F= '$1 == "total.num.queries" {print $2}')
+	b=$(awk '$5 == "always_nxdomain" {n++} END {print n + 0}' $R/dns.log 2>/dev/null)
+	b=$(( ${b:-0} + $(cat $R/dns.base 2>/dev/null || echo 0) ))
+	p=0; [ "${q:-0}" -gt 0 ] && p=$(( 100 * b / q ))
 	chk=; [ "$ADBLOCK" = 1 ] && chk=checked
+	cat <<EOF
+<section class=cards>
+<div class=card><span>Status</span><b class=$([ "$ADBLOCK" = 1 ] && echo ok || echo err)>$([ "$ADBLOCK" = 1 ] && echo On || echo Off)</b><small>${n:-?} names in the list</small></div>
+<div class=card><span>Blocked</span><b>$b</b><small>since the DNS server started</small></div>
+<div class=card><span>DNS queries</span><b>${q:-0}</b><small>$p% blocked</small></div>
+</section>
+<form method=post action=/adblock><input type=hidden name=action value=check>
+<label>Check a site <input name=name placeholder=ads.example.com required></label>
+<button>Check</button></form>
+EOF
+	echo '<section class=charts><div><h2>Most blocked names</h2><table><tr><th>Name<th>Times<th>'
+	awk '$5 == "always_nxdomain" {sub(/\.$/, "", $7); c[$7]++} END {for (k in c) print c[k], k}' \
+	    $R/dns.log 2>/dev/null | sort -rn | head -n 12 | webui -e | while read c d; do
+		echo "<tr><td>$d<td>$c<td><form class=inline method=post action=/adblock><input type=hidden name=action value=allow><input type=hidden name=name value=\"$d\"><button class=alt>Allow</button></form>"
+	done
+	echo '</table></div><div><h2>Devices with the most blocked queries</h2><table><tr><th>Device<th>Times'
+	devnames > $R/names
+	awk -v nf=$R/names 'BEGIN {while ((getline l < nf) > 0) {split(l, f, " "); nm[f[1]] = f[2]}}
+	    $5 == "always_nxdomain" {split($6, a, "@"); c[a[1]]++}
+	    END {for (k in c) print c[k], k, (k in nm ? nm[k] : "")}' $R/dns.log 2>/dev/null |
+	    sort -rn | head -n 8 | webui -e | while read c ip nm; do
+		echo "<tr><td>${nm:-&ndash;} <span class=mute>$ip</span><td>$c"
+	done
+	echo '</table></div></section>'
+	echo '<p class=note>From the DNS log of the last few thousand blocked queries.</p>'
 	cat <<EOF
 <form method=post action=/adblock><input type=hidden name=action value=toggle>
 <label class=row><input type=checkbox name=enable value=1 $chk> Block ads, trackers and malware sites</label>
 <button>Save</button></form>
-<table><tr><th>List<td>StevenBlack unified hosts
-<tr><th>Domains<td>${n:-?} (${z:-?} zones after merging subdomains)
-<tr><th>List date<td>$(esc "$(date -r /mnt/etc/unbound/blocklist.conf 2>/dev/null)")</table>
+<section class=charts><div>
+<h2>Always allowed</h2><table>
+$( [ -s $A ] && webui -e < $A | while read d; do echo "<tr><td>$d<td><form class=inline method=post action=/adblock><input type=hidden name=action value=unallow><input type=hidden name=name value=\"$d\"><button class=alt>Remove</button></form>"; done || echo '<tr><td class=mute>nothing yet')
+</table>
+<form method=post action=/adblock><input type=hidden name=action value=allow>
+<label>Allow a name <input name=name placeholder=example.com required></label><button class=alt>Allow</button></form>
+</div><div>
+<h2>Always blocked (your own)</h2><table>
+$( [ -s $B ] && webui -e < $B | while read d; do echo "<tr><td>$d<td><form class=inline method=post action=/adblock><input type=hidden name=action value=unblock><input type=hidden name=name value=\"$d\"><button class=alt>Remove</button></form>"; done || echo '<tr><td class=mute>nothing yet')
+</table>
+<form method=post action=/adblock><input type=hidden name=action value=block>
+<label>Block a name <input name=name placeholder=tracker.example.com required></label><button class=alt>Block</button></form>
+</div></section>
+<h2>Block list</h2>
+<table><tr><th>List<td>StevenBlack unified hosts (ads, trackers, malware)
+<tr><th>Names<td>${n:-?}
+<tr><th>Downloaded<td>$(esc "$(date -r /mnt/etc/unbound/hosts.src 2>/dev/null || date -r /mnt/etc/unbound/blocklist.conf 2>/dev/null)")</table>
 <form method=post action=/adblock><input type=hidden name=action value=update>
 <p>Download the newest list from github.com/StevenBlack/hosts.</p><button class=alt>Update now</button></form>
 EOF
-	[ -f $R/adblock.log ] && { echo '<h2>Last update</h2><pre>'; webui -e < $R/adblock.log; echo '</pre>'; }
+	[ -f $R/adblock.log ] && { echo '<h2>Last list change</h2><pre>'; webui -e < $R/adblock.log; echo '</pre>'; }
 	foot
+}
+
+# ---- devices ---------------------------------------------------------
+is_mac() {
+	case "$1" in
+	[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]) return 0 ;;
+	esac
+	return 1
+}
+# first address below the DHCP range that no fixed entry uses
+free_ip() {
+	i=10
+	while [ $i -lt $DHCP_FIRST ]; do
+		grep -q " $LOCAL_NET.$i " $D/static 2>/dev/null || { echo $LOCAL_NET.$i; return; }
+		i=$((i + 1))
+	done
+}
+
+page_clients() {
+	head_ Devices clients
+	echo '<h1>Devices</h1>'
+	S=$D/static
+	if [ "$REQUEST_METHOD" = POST ]; then
+		mac=$(printf '%s' "$FORM_mac" | tr 'A-F-' 'a-f:')
+		case "$FORM_action" in
+		add)	ok=1
+			is_mac "$mac" || { errmsg 'Hardware address: like 12:34:56:78:9a:bc.'; ok=; }
+			o=${FORM_ip##*.}
+			if ! is_ip "$FORM_ip" || [ "${FORM_ip%.*}" != "$LOCAL_NET" ] || [ "$o" -lt 2 ] || [ "$o" -gt 254 ]; then
+				errmsg "Address: one in $LOCAL_NET.2 &ndash; $LOCAL_NET.254."; ok=
+			elif [ "$o" -ge "$DHCP_FIRST" ] && [ "$o" -le "$DHCP_LAST" ]; then
+				errmsg "Address: pick one outside the automatic range $LOCAL_NET.$DHCP_FIRST &ndash; $DHCP_LAST."; ok=
+			elif awk -v ip="$FORM_ip" -v m="$mac" '$2 == ip && $1 != m {f = 1} END {exit !f}' $S 2>/dev/null; then
+				errmsg 'Another device already has that address.'; ok=
+			fi
+			nm=$(printf '%s' "$FORM_name" | tr -c 'A-Za-z0-9-' '-' | cut -c 1-32)
+			if [ -n "$ok" ]; then
+				touch $S
+				{ awk -v m="$mac" '$1 != m' $S; echo "$mac $FORM_ip ${nm:-device}"; } > $S.tmp && mv $S.tmp $S
+				( $D/apply dhcp ) </dev/null >/dev/null 2>&1 &
+				msg "Saved: $(esc "${nm:-device}") always gets $FORM_ip (after its next reconnect)."
+			fi ;;
+		del)	if is_mac "$mac"; then
+				awk -v m="$mac" '$1 != m' $S > $S.tmp && mv $S.tmp $S
+				( $D/apply dhcp ) </dev/null >/dev/null 2>&1 &
+				msg 'Removed.'
+			fi ;;
+		esac
+	fi
+	echo '<h2>Addresses handed out (DHCP)</h2>'
+	echo '<table><tr><th>Name<th>Address<th>Hardware address<th>Lease ends<th>'
+	awk -v sf=$S '
+	BEGIN { while ((getline l < sf) > 0) { split(l, f, " "); fixed[f[1]] = 1 } }
+	/^lease/ {ip=$2; n=""; m=""; e=""; act=0}
+	/hardware ethernet/ {m=$3; sub(/;/,"",m)}
+	/client-hostname/ {n=$2; gsub(/[";]/,"",n)}
+	/^  ends/ {e=$3" "$4; sub(/;/,"",e)}
+	/binding state active/ {act=1}
+	/^}/ { if (act) row[ip]=n "\t" ip "\t" m "\t" e "\t" (m in fixed) }
+	END { for (i in row) print row[i] }' /tmp/dhcpd.leases 2>/dev/null |
+	sort | webui -e | awk -F'\t' '{
+		b = $5 ? "<span class=mute>fixed</span>" : "<button type=button class=alt onclick=\"fix(this)\" data-mac=\"" $3 "\" data-name=\"" $1 "\">Fix address</button>"
+		printf "<tr><td>%s<td>%s<td><code>%s</code><td>%s<td>%s\n", ($1==""?"&ndash;":$1), $2, $3, $4, b }'
+	echo '</table>'
+	echo '<h2>Fixed addresses</h2><table><tr><th>Name<th>Address<th>Hardware address<th>'
+	if [ -s $S ]; then
+		sort -t . -k 4 -n $S | webui -e | while read m ip nm; do
+			echo "<tr><td>$nm<td>$ip<td><code>$m</code><td><form class=inline method=post action=/clients><input type=hidden name=action value=del><input type=hidden name=mac value=\"$m\"><button class=alt>Remove</button></form>"
+		done
+	else
+		echo '<tr><td class=mute colspan=4>none: press <b>Fix address</b> next to a device above'
+	fi
+	echo '</table>'
+	cat <<EOF
+<details><summary class=note>Add a device by hand</summary>
+<form method=post action=/clients><input type=hidden name=action value=add>
+<label>Hardware address <input name=mac placeholder=12:34:56:78:9a:bc required></label>
+<label>Address <input name=ip value="$(free_ip)" required></label>
+<label>Name <input name=name maxlength=32 placeholder=printer></label>
+<button>Add</button></form></details>
+<dialog id=fix><form method=post action=/clients><input type=hidden name=action value=add>
+<input type=hidden name=mac id=f-mac><h2>Fixed address</h2>
+<p class=note id=f-note></p>
+<label>Name <input name=name id=f-name maxlength=32></label>
+<label>Address <input name=ip value="$(free_ip)" required></label>
+<p class=note>Outside the automatic range $LOCAL_NET.$DHCP_FIRST&ndash;$DHCP_LAST. The device moves to it the next time it reconnects.</p>
+<div class=btns><button>Save</button><button type=button class=alt onclick="this.closest('dialog').close()">Cancel</button></div>
+</form></dialog>
+<script>
+function fix(b){document.getElementById('f-mac').value=b.dataset.mac;document.getElementById('f-note').textContent=b.dataset.mac;
+ document.getElementById('f-name').value=b.dataset.name;document.getElementById('fix').showModal()}
+</script>
+EOF
+	echo '<h2>Connected to the Wi-Fi</h2><pre>'
+	wlanctl rtwe0 2>/dev/null | grep -v "$(ifconfig rtwe0 | awk '/address:/ {print $2}')" | webui -e
+	echo '</pre>'
+	foot
+}
+
+# ---- backup -----------------------------------------------------------
+# Plain text with one [section] per file.  backup-full adds the Wi-Fi
+# passwords.  The LAN address is not in it (that is in the flash).
+page_backup() {
+	echo "# H108N settings backup, $(date '+%Y-%m-%d %H:%M')"
+	for f in settings static allowlist blocklist; do
+		[ -f $D/$f ] || continue
+		echo "[$f]"; grep -v '^\[' $D/$f
+	done
+	if [ "$1" = full ]; then
+		for f in ap.psk sta.psk; do
+			[ -s $D/$f ] && { echo "[$f]"; cat $D/$f; }
+		done
+	fi
+}
+
+# restore from the text in FORM_data; prints what it did
+restore() {
+	T=$R/restore; rm -rf $T; mkdir -p $T
+	printf '%s\n' "$FORM_data" | tr -d '\r' | awk -v t=$T '
+	/^\[(settings|static|allowlist|blocklist|ap\.psk|sta\.psk)\]$/ { f = t "/" substr($0, 2, length($0) - 2); printf "" > f; next }
+	/^\[/ { f = ""; next }
+	f != "" && $0 != "" { print >> f }'
+	ls $T | grep -q . || { errmsg 'No settings found in that text.'; return; }
+	bad=
+	if [ -f $T/settings ]; then
+		grep -v -E "^(#.*|(UPLINK|UPLINK_LAN_GW|UPLINK_PORT|UPLINK_STA_SSID|AP_ENABLE|AP_SSID|AP_CHANNEL|LOCAL_NET|DHCP_FIRST|DHCP_LAST|ADBLOCK)='[^'\\\\\`\$]*')$" \
+		    $T/settings | grep -q . && bad="$bad settings"
+	fi
+	[ -f $T/static ] && awk '$1 !~ /^([0-9a-f][0-9a-f]:){5}[0-9a-f][0-9a-f]$/ || $2 !~ /^[0-9.]+$/ || $3 !~ /^[A-Za-z0-9-]*$/ || NF > 3 {b = 1} END {exit !b}' $T/static && bad="$bad static"
+	for f in allowlist blocklist; do
+		[ -f $T/$f ] && grep -v -E '^[a-z0-9_-]+(\.[a-z0-9_-]+)+$' $T/$f | grep -q . && bad="$bad $f"
+	done
+	for f in ap.psk sta.psk; do
+		[ -f $T/$f ] && { [ "$(wc -l < $T/$f)" -eq 1 ] && is_psk "$(cat $T/$f)" || bad="$bad $f"; }
+	done
+	if [ -n "$bad" ]; then
+		errmsg "Nothing restored: these parts are not valid:$bad."
+		rm -rf $T; return
+	fi
+	got=$(ls $T | tr '\n' ' ')
+	for f in $(ls $T); do
+		case $f in *.psk) chmod 600 $T/$f ;; esac
+		mv $T/$f $D/$f
+	done
+	rmdir $T
+	msg "Restored: $got. Applying now."
+	( sleep 2; $D/adblock-update build noreload; $D/apply ) </dev/null >/dev/null 2>&1 &
 }
 
 # LAN address.  /etc/h108n.conf also carries the USB boot hook, so only
@@ -410,6 +736,7 @@ page_system2() {
 		reboot)	msg 'Rebooting; back in about a minute.'
 			( sleep 2; reboot ) </dev/null >/dev/null 2>&1 & ;;
 		apply)	apply_later; msg 'Restarting the network services.' ;;
+		restore) restore ;;
 		esac
 	fi
 	cat <<EOF
@@ -430,6 +757,19 @@ done)
 <p>Restart the whole router.</p><button class=danger onclick="return confirm('Reboot now?')">Reboot</button></form>
 <p class=note>More: <a href=/status>full status</a> &middot; <a href=/network>LAN address</a>
 &middot; <a href=/ssh>SSH keys</a> &middot; <a href=/system>save settings to flash</a></p>
+<h2>Backup</h2>
+<form method=post action=/system2 id=rs><input type=hidden name=action value=restore>
+<p>Save the router's settings (internet source, Wi-Fi, fixed addresses, allow and block lists) as a text file.</p>
+<div class=btns><button type=button onclick="dl('backup')">Download backup</button>
+<button type=button class=alt onclick="dl('backup-full')">With Wi-Fi passwords</button></div>
+<label>Restore: pick a backup file or paste it <input type=file accept=".txt,text/plain" onchange="rd(this)">
+<textarea name=data rows=5 required placeholder="[settings]..."></textarea></label>
+<button class=alt onclick="return confirm('Replace the settings with this backup?')">Restore</button></form>
+<script>
+async function dl(p){const t=await (await fetch('/'+p,{cache:'no-store'})).text(),a=document.createElement('a');
+ a.href=URL.createObjectURL(new Blob([t],{type:'text/plain'}));a.download='h108n-settings-'+new Date().toISOString().slice(0,10)+'.txt';a.click()}
+function rd(i){const f=i.files[0];if(f)f.text().then(t=>document.querySelector('#rs textarea').value=t)}
+</script>
 <h2>Recent events</h2><pre>$( [ -f $R/log ] && tail -n 20 $R/log | webui -e )</pre>
 EOF
 	foot
@@ -438,6 +778,12 @@ EOF
 case "$PAGE" in
 ''|dash)	page_dash ;;
 api)		page_api ;;
+history)	page_history ;;
+hist-h)		page_histdata h ;;
+hist-d)		page_histdata d ;;
+hist-w)		page_histdata w ;;
+backup)		page_backup ;;
+backup-full)	page_backup full ;;
 clients)	page_clients ;;
 wifi)		page_wifi ;;
 internet)	page_internet ;;

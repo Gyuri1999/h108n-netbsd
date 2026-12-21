@@ -3,7 +3,7 @@
 # Run once (the /tmp mfs is the marker): the web pages also source this
 # file for IPADDR and friends.
 # (mount_mfs returns before the file system is mounted: wait for it.)
-mfs_on() { mount | grep -q " on $1 type mfs"; }
+mfs_on() { case "$(mount)" in *" on $1 type mfs"*) return 0 ;; esac; return 1; }	# no grep on the ramdisk
 if ! mfs_on /tmp; then
 	# /tmp in RAM: the ramdisk root has only ~90 inodes for new files
 	mount_mfs -s 4096 swap /tmp 2>/dev/null
@@ -11,6 +11,11 @@ if ! mfs_on /tmp; then
 	mount_mfs -s 256 swap /var/u 2>/dev/null
 	i=0; while ! { mfs_on /tmp && mfs_on /var/u; } && [ $i -lt 20 ]; do
 		sleep 1; i=$((i+1))
+	done
+	# daemons' run and state files (dhcpcd, sshd...) in RAM too
+	for d in run db; do
+		mkdir -p /tmp/$d
+		[ -L /var/$d ] || { rm -rf /var/$d && ln -s /tmp/$d /var/$d; }
 	done
 	i=0
 	for p in a b c d e f g h; do

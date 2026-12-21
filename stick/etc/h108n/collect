@@ -1,0 +1,57 @@
+#!/mnt/bin/sh
+#
+# collect -- once a minute, append the router's counters to
+# /mnt/var/h108n/history for the web interface's history graphs.
+# Started by "apply" (one copy; the pid is in /tmp/h108n/collect.pid).
+#
+# One line per sample, raw counters (the page computes the rates):
+#   time cpu_busy cpu_total wifi_rx wifi_tx lan_rx lan_tx wan_rx wan_tx
+#   dns_queries dns_blocked
+# Counters restart from zero when the router reboots; the page treats a
+# counter that went down as a restart.  A week of samples is kept.
+
+PATH=/sbin:/usr/sbin:/bin:/usr/bin:/mnt/sbin:/mnt/usr/sbin:/mnt/bin:/mnt/usr/bin
+export PATH
+R=/tmp/h108n
+H=/mnt/var/h108n
+F=$H/history
+KEEP=10080		# one week of minutes
+mkdir -p $H $R
+echo $$ > $R/collect.pid
+
+n=0
+while :; do
+	set -- $(sysctl -n kern.cp_time | tr -c '0-9' ' ')
+	busy=$(($1 + $2 + $3 + $4))
+	tot=$((busy + $5))
+	net=$(netstat -ibn | awk '$3 ~ /^<Link/ { v[$1] = $(NF-1) " " $NF }
+	    END { for (i = 1; i <= 3; i++) { k = i == 1 ? "rtwe0" : i == 2 ? "rtsw0" : "rtsw1"
+		printf "%s%s", (i > 1 ? " " : ""), (k in v ? v[k] : "0 0") } }')
+	blocked=0
+	dns=$(unbound-control -c $R/unbound.conf stats_noreset 2>/dev/null |
+	    awk -F= '$1 == "total.num.queries" { q = $2 } END { printf "%d", q }')
+	# blocked: lines the DNS server logged for always_nxdomain answers
+	if [ -f $R/dns.log ]; then
+		b=$(awk '$5 == "always_nxdomain" { n++ } END { print n + 0 }' $R/dns.log)
+		blocked=$(( $(cat $R/dns.base 2>/dev/null || echo 0) + b ))
+	fi
+	echo "$(date +%s) $busy $tot $net ${dns:-0} $blocked" >> $F
+
+	n=$((n + 1))
+	if [ $n -ge 60 ]; then		# hourly: trim the history
+		n=0
+		if [ "$(wc -l < $F)" -gt $((KEEP + 120)) ]; then
+			tail -n $KEEP $F > $F.new && mv $F.new $F
+		fi
+	fi
+	# keep the DNS log small (/tmp is 2 MB); remember what was cut
+	if [ -f $R/dns.log ] && [ "$(wc -c < $R/dns.log)" -gt 300000 ]; then
+		tail -n 1500 $R/dns.log > $R/dns.log.new
+		cut=$(awk '$5 == "always_nxdomain" { n++ } END { print n + 0 }' $R/dns.log)
+		kept=$(awk '$5 == "always_nxdomain" { n++ } END { print n + 0 }' $R/dns.log.new)
+		echo $(( $(cat $R/dns.base 2>/dev/null || echo 0) + cut - kept )) > $R/dns.base
+		cat $R/dns.log.new > $R/dns.log
+		rm -f $R/dns.log.new
+	fi
+	sleep 60
+done
