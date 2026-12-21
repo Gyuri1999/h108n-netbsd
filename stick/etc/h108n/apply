@@ -52,6 +52,8 @@ stop_all() {
 	ifconfig rtwe0 -mediaopt hostap 2>/dev/null
 	ifconfig rtsw0 inet $LOCAL_NET.1 delete 2>/dev/null
 	ifconfig bridge0 destroy 2>/dev/null
+	noaddr rtsw1 2>/dev/null; ifconfig rtsw1 down 2>/dev/null
+	sysctl -qw hw.rtsw0.wanport=-1 2>/dev/null
 	route -q delete default >/dev/null 2>&1
 }
 
@@ -162,6 +164,27 @@ start_lan_uplink() {
 	fi
 }
 
+# One switch port is the WAN (rtsw1, DHCP from the upstream router); the
+# other ports and the access point are bridged into one local network.
+start_port_uplink() {
+	ifconfig rtsw0 inet $LANIP delete 2>/dev/null
+	sysctl -qw hw.rtsw0.wanport=$UPLINK_PORT || { log "no WAN port support"; return; }
+	ifconfig rtsw1 up
+	dhcpcd -q -w -t 40 rtsw1 >/dev/null 2>&1
+	ifconfig bridge0 create
+	brconfig bridge0 add rtsw0 up
+	if [ "$AP_ENABLE" = 1 ] && [ -s $D/ap.psk ]; then
+		ifconfig rtwe0 mode 11g mediaopt hostap chan $AP_CHANNEL up
+		gen_hostapd && hostapd -B $R/hostapd.conf >/dev/null
+		brconfig bridge0 add rtwe0
+	fi
+	ifconfig bridge0 inet $LOCAL_NET.1/24
+	dns=$(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf 2>/dev/null)
+	[ -n "$dns" ] || dns=$(route -n get default 2>/dev/null | awk '/gateway:/ {print $2}')
+	start_local bridge0 rtsw1 "${dns:-9.9.9.9}"
+	log "internet from switch port $UPLINK_PORT, LAN ports and Wi-Fi on $LOCAL_NET.0/24"
+}
+
 start_wifi_uplink() {
 	# The upstream Wi-Fi is likely the same 192.168.1.0/24: the LAN side
 	# keeps 192.168.2.250 (management) and $LOCAL_NET.1 only.
@@ -199,5 +222,6 @@ boot)	devnodes; date +%s > $R/boot ;;
 esac
 case "$UPLINK" in
 wifi)	start_wifi_uplink ;;
+port)	start_port_uplink ;;
 *)	start_lan_uplink ;;
 esac

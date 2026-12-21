@@ -16,6 +16,11 @@ R=/tmp/h108n
 
 esc() { printf '%s' "$1" | webui -e; }
 
+# Switch port numbers and the labels on the case (from the rxports test).
+# LAN1..LAN4 on the case are switch ports 3, 2, 1, 0.
+PORTS="3 2 1 0"
+portname() { echo "LAN$((4 - $1))"; }
+
 head_() {
 	cat <<EOF
 <!DOCTYPE html><html><head><meta charset=utf-8>
@@ -61,7 +66,7 @@ is_psk() {
 write_settings() {
 	{
 		echo "# written by the web interface"
-		for v in UPLINK UPLINK_LAN_GW UPLINK_STA_SSID AP_ENABLE AP_SSID \
+		for v in UPLINK UPLINK_LAN_GW UPLINK_PORT UPLINK_STA_SSID AP_ENABLE AP_SSID \
 		    AP_CHANNEL LOCAL_NET DHCP_FIRST DHCP_LAST ADBLOCK; do
 			eval "printf '%s=%s\n' $v \"'\$$v'\""
 		done
@@ -219,8 +224,10 @@ page_internet() {
 	echo '<h1>Internet source</h1>'
 	if [ "$REQUEST_METHOD" = POST ]; then
 		ok=1
-		case "$FORM_uplink" in lan|wifi) ;; *) errmsg 'Pick a source.'; ok= ;; esac
-		if [ "$FORM_uplink" = lan ]; then
+		case "$FORM_uplink" in lan|wifi|port) ;; *) errmsg 'Pick a source.'; ok= ;; esac
+		if [ "$FORM_uplink" = port ]; then
+			case "$FORM_port" in [0-4]) ;; *) errmsg 'Pick a port.'; ok= ;; esac
+		elif [ "$FORM_uplink" = lan ]; then
 			is_ip "$FORM_gw" || { errmsg 'Upstream router: an address like 192.168.1.1.'; ok=; }
 		else
 			is_ssid "$FORM_sta_ssid" || { errmsg 'Network name: 1 to 32 characters, no quotes.'; ok=; }
@@ -230,6 +237,7 @@ page_internet() {
 		if [ -n "$ok" ]; then
 			UPLINK=$FORM_uplink
 			[ -n "$FORM_gw" ] && UPLINK_LAN_GW=$FORM_gw
+			[ -n "$FORM_port" ] && UPLINK_PORT=$FORM_port
 			if [ "$UPLINK" = wifi ]; then
 				[ "$FORM_sta_ssid" != "$UPLINK_STA_SSID" ] && [ -z "$FORM_sta_psk" ] && rm -f $D/sta.psk
 				UPLINK_STA_SSID=$FORM_sta_ssid
@@ -241,6 +249,8 @@ page_internet() {
 	fi
 	if [ "$UPLINK" = wifi ]; then
 		cur="Wi-Fi network <b>$(esc "$UPLINK_STA_SSID")</b>"
+	elif [ "$UPLINK" = port ]; then
+		cur="Ethernet WAN on <b>$(portname $UPLINK_PORT)</b>"
 	else
 		cur="Ethernet, through <b>$(esc "$UPLINK_LAN_GW")</b>"
 	fi
@@ -278,7 +288,15 @@ function join(b){const d=document.getElementById('join'),l=b.dataset.lock=='1',p
  document.getElementById('j-ssid').value=b.dataset.ssid; document.getElementById('j-title').textContent=b.dataset.ssid;
  document.getElementById('j-pl').style.display=l?'':'none'; p.required=l; p.value=''; d.showModal(); if(l)p.focus()}
 </script>
-<h2>Or use Ethernet</h2>
+<h2>Or a WAN port</h2>
+<form method=post action=/internet><input type=hidden name=uplink value=port>
+<p class=note>Plug the modem or upstream router into one port: it becomes the internet side,
+and the other ports plus the Wi-Fi share one local network ($LOCAL_NET.0/24) with DHCP and ad blocking.</p>
+<label>WAN port <select name=port>
+$(for p in $PORTS; do [ "$p" = "$UPLINK_PORT" ] && sel=selected || sel=; echo "<option value=$p $sel>$(portname $p)</option>"; done)
+</select></label>
+<button class=alt>Use this port</button></form>
+<h2>Or the same LAN as an upstream router</h2>
 <form method=post action=/internet><input type=hidden name=uplink value=lan>
 <label>Upstream router on a LAN port <input name=gw value="$(esc "$UPLINK_LAN_GW")"></label>
 <button class=alt>Use Ethernet</button></form>

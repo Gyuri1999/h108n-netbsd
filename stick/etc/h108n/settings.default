@@ -3,9 +3,11 @@
 # first and that one after it.  Secrets are not kept here: the Wi-Fi
 # passphrases live in ap.psk and sta.psk (mode 600) next to this file.
 
-# Internet source: lan (a port of the switch, to an upstream router)
-# or wifi (the built-in radio joins another Wi-Fi as a client).
+# Internet source: lan (an upstream router on the same LAN as everything
+# else), port (one switch port is the WAN, the rest and Wi-Fi are the
+# local network) or wifi (the built-in radio joins another Wi-Fi).
 UPLINK=lan
+UPLINK_PORT=0			# WAN switch port in port mode (0 = LAN4 ... 3 = LAN1)
 UPLINK_LAN_GW=192.168.1.1	# upstream router on the LAN (lan mode)
 UPLINK_STA_SSID=		# network to join (wifi mode)
 
