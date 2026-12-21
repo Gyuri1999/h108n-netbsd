@@ -117,6 +117,9 @@ echo ">>> [full] RTL8672_MD kernel"
 KM="$OBJ/sys/arch/evbmips/compile/RTL8672_MD"
 cp "$KM/netbsd" "$KM/netbsd.md"
 "$TOOLS/bin/mipseb--netbsd-mdsetimage" -v "$KM/netbsd.md" "$RAMDISK_FS"
+# symbol table for reading ddb backtraces (ddb has no symbols here)
+[ -n "$REPO" ] && mkdir -p "$REPO/loader/tftp" &&
+    "$TOOLS/bin/mipseb--netbsd-nm" -n "$KM/netbsd.md" > "$REPO/loader/tftp/netbsd.nm" || true
 echo ">>> OK: memory-disk kernel at $KM/netbsd.md"
 
 if [ -n "$REPO" ] && [ -d "$REPO/loader" ]; then

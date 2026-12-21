@@ -68,4 +68,5 @@ jobs:
             loader/tftp/h108nb.ko
             loader/tftp/h108nb.ram
             loader/tftp/h108nb.zte
+            loader/tftp/netbsd.nm
           if-no-files-found: error
