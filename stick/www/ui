@@ -239,29 +239,56 @@ page_internet() {
 			msg 'Saved. Switching now; this page may lose the connection for a moment.'
 		fi
 	fi
-	l=; w=; [ "$UPLINK" = wifi ] && w=checked || l=checked
+	if [ "$UPLINK" = wifi ]; then
+		cur="Wi-Fi network <b>$(esc "$UPLINK_STA_SSID")</b>"
+	else
+		cur="Ethernet, through <b>$(esc "$UPLINK_LAN_GW")</b>"
+	fi
 	cat <<EOF
-<form method=post action=/internet>
-<label class=row><input type=radio name=uplink value=lan $l> <span><b>Ethernet</b> &mdash;
- an upstream router on one of the LAN ports</span></label>
-<label>Upstream router address <input name=gw value="$(esc "$UPLINK_LAN_GW")"></label>
-<label class=row><input type=radio name=uplink value=wifi $w> <span><b>Wi-Fi client</b> &mdash;
- the router joins another Wi-Fi and shares it on the LAN ports</span></label>
-<label>Wi-Fi network to join <input name=sta_ssid value="$(esc "$UPLINK_STA_SSID")" list=scan maxlength=32></label>
-<label>Its password <input name=sta_psk type=password autocomplete=new-password
- placeholder="$([ -s $D/sta.psk ] && echo unchanged || echo 'empty for an open network')"></label>
-<datalist id=scan>$( [ -f $R/scan ] && webui -e < $R/scan | sed 's/.*/<option value="&">/')</datalist>
-<button>Save and switch</button></form>
-<form method=post action=/scan><p>Look for Wi-Fi networks nearby (the access point pauses for a few seconds).</p>
-<button class=alt>Scan</button></form>
+<section class=cards><div class=card><span>Now using</span><b class=small>$cur</b>
+<small>$(route -n get default >/dev/null 2>&1 && echo 'internet route up' || echo 'no internet route yet')</small></div></section>
+<h2>Join a Wi-Fi network <em><form class=inline method=post action=/scan><button class=alt>Scan again</button></form></em></h2>
+<p class=note>The router connects to the network you pick and shares it on its LAN ports.
+Its own access point is off meanwhile (one radio). Manage it from the cable at http://192.168.2.250/.</p>
+<div class=nets>
 EOF
 	if [ -s $R/scan.tab ]; then
-		echo '<h2>Networks found</h2><table><tr><th>Name<th>Channel<th>Signal'
-		webui -e < $R/scan.tab | awk -F'\t' '{ printf "<tr><td>%s<td>%s<td>%s\n", $3, $2, $1 }'
-		echo '</table><p class=note>Signal is the radio'"'"'s raw strength value: higher is better.</p>'
-	elif [ -f $R/scan.raw ]; then
-		echo '<p class="note err">No networks found. Try the scan again.</p>'
+		webui -e < $R/scan.tab | awk -F'\t' -v cur="$( [ "$UPLINK" = wifi ] && esc "$UPLINK_STA_SSID")" '{
+			sig = $1 + 0; bars = sig >= 170 ? 4 : sig >= 163 ? 3 : sig >= 156 ? 2 : 1
+			lock = ($4 ~ /P/) ? 1 : 0
+			printf "<button type=button class=\"net%s\" data-ssid=\"%s\" data-lock=%d onclick=\"join(this)\">", ($3 == cur ? " on" : ""), $3, lock
+			printf "<i class=\"sig s%d\"><b></b><b></b><b></b><b></b></i><span>%s</span>", bars, $3
+			printf "<small>%s%s</small></button>\n", (lock ? "&#128274; " : "open &middot; "), "ch " $2
+		}'
+	else
+		echo '<p class=note>No list yet: press <b>Scan again</b> (the access point pauses for about 15 seconds).</p>'
 	fi
+	cat <<EOF
+</div>
+<dialog id=join><form method=post action=/internet>
+<input type=hidden name=uplink value=wifi><input type=hidden name=sta_ssid id=j-ssid>
+<input type=hidden name=gw value="$(esc "$UPLINK_LAN_GW")">
+<h2 id=j-title></h2>
+<label id=j-pl>Password <input name=sta_psk id=j-psk type=password autocomplete=current-password minlength=8 maxlength=63></label>
+<label class=row><input type=checkbox onclick="document.getElementById('j-psk').type=this.checked?'text':'password'"> show password</label>
+<div class=btns><button>Connect</button><button type=button class=alt onclick="this.closest('dialog').close()">Cancel</button></div>
+</form></dialog>
+<script>
+function join(b){const d=document.getElementById('join'),l=b.dataset.lock=='1',p=document.getElementById('j-psk');
+ document.getElementById('j-ssid').value=b.dataset.ssid; document.getElementById('j-title').textContent=b.dataset.ssid;
+ document.getElementById('j-pl').style.display=l?'':'none'; p.required=l; p.value=''; d.showModal(); if(l)p.focus()}
+</script>
+<h2>Or use Ethernet</h2>
+<form method=post action=/internet><input type=hidden name=uplink value=lan>
+<label>Upstream router on a LAN port <input name=gw value="$(esc "$UPLINK_LAN_GW")"></label>
+<button class=alt>Use Ethernet</button></form>
+<details><summary class=note>Network not in the list (hidden name)?</summary>
+<form method=post action=/internet><input type=hidden name=uplink value=wifi>
+<input type=hidden name=gw value="$(esc "$UPLINK_LAN_GW")">
+<label>Network name <input name=sta_ssid maxlength=32 required></label>
+<label>Password <input name=sta_psk type=password minlength=8 maxlength=63 placeholder="empty for an open network"></label>
+<button>Connect</button></form></details>
+EOF
 	foot
 }
 
@@ -278,9 +305,9 @@ page_scan() {
 			s = substr($0, 1, RSTART - 1); sub(/ +$/, "", s)
 			rest = substr($0, RSTART); split(rest, f, " ")
 			sn = f[4]; sub(/:.*/, "", sn)
-			if (s != "" && (!(s in best) || sn + 0 > best[s] + 0)) { best[s] = sn; ch[s] = f[2] }
+			if (s != "" && (!(s in best) || sn + 0 > best[s] + 0)) { best[s] = sn; ch[s] = f[2]; cap[s] = f[NF] }
 		}
-		END { for (s in best) printf "%s\t%s\t%s\n", best[s], ch[s], s }' $R/scan.raw |
+		END { for (s in best) printf "%s\t%s\t%s\t%s\n", best[s], ch[s], s, cap[s] }' $R/scan.raw |
 		    sort -rn > $R/scan.tab
 		cut -f3 $R/scan.tab > $R/scan
 		[ "$UPLINK" = wifi ] || $D/apply >/dev/null 2>&1 </dev/null &
@@ -375,7 +402,7 @@ page_system2() {
 </table>
 <h2>Services</h2><table>
 $(for p in hostapd wpa_supplicant dhcpd unbound dhcpcd sshd webui; do
-	if pgrep -x $p >/dev/null; then s='<b class=ok>running</b>'; else s='<span class=mute>stopped</span>'; fi
+	if pgrep -x $p >/dev/null || { [ $p = dhcpcd ] && pgrep dhcpcd >/dev/null; }; then s='<b class=ok>running</b>'; else s='<span class=mute>stopped</span>'; fi
 	echo "<tr><th>$p<td>$s"
 done)
 </table>

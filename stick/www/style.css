@@ -54,3 +54,22 @@ button.alt { background:#30363d } button.danger { background:var(--err) }
 form p { margin:0 }
 .ok { color:var(--ok) } .err { color:var(--err) } .mute { color:var(--mute) }
 .note { color:var(--mute); font-size:.9em } p.note.ok, p.note.err { font-size:1em }
+.card b.small { font-size:1.1em; font-weight:500 }
+form.inline { display:inline; padding:0; border:0; background:none; margin:0 }
+form.inline button { padding:.25em .8em; font-size:.85em }
+.nets { display:grid; grid-template-columns:repeat(auto-fill,minmax(15em,1fr)); gap:.6em; margin-bottom:1.5em }
+button.net { all:unset; cursor:pointer; display:grid; grid-template-columns:auto 1fr; grid-template-rows:auto auto;
+  column-gap:.8em; align-items:center; padding:.8em 1em; background:var(--card); border:1px solid var(--line); border-radius:10px }
+button.net:hover { border-color:var(--acc) } button.net.on { border-color:var(--ok); box-shadow:inset 3px 0 var(--ok) }
+button.net span { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+button.net small { grid-column:2; color:var(--mute) }
+i.sig { grid-row:span 2; display:flex; gap:2px; align-items:flex-end; height:1.2em }
+i.sig b { width:4px; background:var(--line); border-radius:1px } i.sig b:nth-child(1){height:25%} i.sig b:nth-child(2){height:50%}
+i.sig b:nth-child(3){height:75%} i.sig b:nth-child(4){height:100%}
+i.s1 b:nth-child(-n+1), i.s2 b:nth-child(-n+2), i.s3 b:nth-child(-n+3), i.s4 b { background:var(--ok) }
+dialog { background:var(--card); color:var(--fg); border:1px solid var(--line); border-radius:12px; padding:0; width:min(26em,92vw) }
+dialog::backdrop { background:#000a }
+dialog form { border:0; margin:0; max-width:none }
+dialog h2 { margin:0; color:var(--fg); font-size:1.15em }
+.btns { display:flex; gap:.6em }
+details { margin-top:1em } summary { cursor:pointer; margin-bottom:.6em }

@@ -41,9 +41,10 @@ devnodes() {
 }
 
 stop_all() {
-	for p in dhcpd unbound hostapd wpa_supplicant dhcpcd; do
+	for p in dhcpd unbound hostapd wpa_supplicant; do
 		pkill -x $p 2>/dev/null
 	done
+	pkill dhcpcd 2>/dev/null	# its processes are named "dhcpcd: rtwe0 [ip4]"
 	sleep 1
 	npfctl stop >/dev/null 2>&1
 	ifconfig rtwe0 down 2>/dev/null
@@ -170,6 +171,7 @@ start_wifi_uplink() {
 	dhcpcd -q -w -t 40 rtwe0 >/dev/null 2>&1	# address first: NAT needs it
 	ifconfig rtsw0 inet $LOCAL_NET.1/24 alias
 	dns=$(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf 2>/dev/null)
+	[ -n "$dns" ] || dns=$(route -n get default 2>/dev/null | awk '/gateway:/ {print $2}')
 	start_local rtsw0 rtwe0 "${dns:-9.9.9.9}"
 	log "internet from Wi-Fi \"$UPLINK_STA_SSID\", LAN clients on $LOCAL_NET.0/24"
 }
@@ -177,9 +179,10 @@ start_wifi_uplink() {
 status() {
 	echo "UPLINK=$UPLINK"
 	echo "AP_SSID='$AP_SSID'"
-	for p in hostapd wpa_supplicant dhcpd unbound dhcpcd; do
+	for p in hostapd wpa_supplicant dhcpd unbound; do
 		pgrep -x $p >/dev/null && echo "RUN_$p=1" || echo "RUN_$p=0"
 	done
+	pgrep dhcpcd >/dev/null && echo "RUN_dhcpcd=1" || echo "RUN_dhcpcd=0"
 	route -n get default 2>/dev/null | awk '/gateway:/ {print "GATEWAY=" $2}'
 }
 
