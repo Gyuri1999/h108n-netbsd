@@ -37,7 +37,7 @@ head_() {
 <a href=/clients $([ "$2" = clients ] && echo class=on)>Devices</a>
 <a href=/internet $([ "$2" = internet ] && echo class=on)>Internet</a>
 <a href=/wifi $([ "$2" = wifi ] && echo class=on)>Wi-Fi</a>
-<a href=/adblock $([ "$2" = adblock ] && echo class=on)>Ad blocking</a>
+<a href=/adblock $([ "$2" = adblock ] && echo class=on)>DNS &amp; ads</a>
 <a href=/home $([ "$2" = home ] && echo class=on)>Smart home</a>
 <a href=/system2 $([ "$2" = system ] && echo class=on)>System</a>
 </nav></header><main>
@@ -75,7 +75,8 @@ write_settings() {
 		echo "# written by the web interface"
 		for v in UPLINK UPLINK_LAN_GW UPLINK_PORT UPLINK_STA_SSID UPLINK_STA_DEV AP_ENABLE AP_SSID \
 		    AP_CHANNEL AP_SCHED AP_OFF AP_ON LOCAL_NET DHCP_FIRST DHCP_LAST ADBLOCK ADBLOCK_LIST \
-	    MQTT MQTT_MODE MQTT_HOST MQTT_PORT MQTT_USER MQTT_HA MQTT_ID; do
+	    MQTT MQTT_MODE MQTT_HOST MQTT_PORT MQTT_USER MQTT_HA MQTT_ID \
+	    DNS_UPSTREAM DNS_CUSTOM DNS_TLS LAN_DOMAIN; do
 			eval "printf '%s=%s\n' $v \"'\$$v'\""
 		done
 	} > $D/settings.tmp && mv $D/settings.tmp $D/settings
@@ -499,6 +500,20 @@ page_adblock() {
 		update)
 			( $D/adblock-update >$R/adblock.log 2>&1 ) </dev/null >/dev/null 2>&1 &
 			msg 'Downloading the list in the background; this takes a few minutes.' ;;
+		dns)
+			ok=1
+			case "$FORM_up" in auto|cloudflare|quad9|google) ;; custom)
+				for a in $FORM_custom; do is_ip "$a" || { errmsg "Custom DNS: addresses like 9.9.9.9 (space between two)."; ok=; break; }; done
+				[ -n "$FORM_custom" ] || { errmsg 'Custom DNS: give an address.'; ok=; } ;;
+			*) ok= ;; esac
+			case "$FORM_domain" in ''|*[!a-z0-9-]*) errmsg 'Local domain: lowercase letters, digits, -.'; ok= ;; esac
+			if [ -n "$ok" ]; then
+				DNS_UPSTREAM=$FORM_up DNS_CUSTOM=$FORM_custom LAN_DOMAIN=$FORM_domain
+				[ "$FORM_tls" = 1 ] && DNS_TLS=1 || DNS_TLS=0
+				write_settings
+				( $D/apply dns ) </dev/null >/dev/null 2>&1 &
+				msg 'Saved. The DNS server restarts (a few seconds without names).'
+			fi ;;
 		list)
 			case "$FORM_list" in light|full)
 				ADBLOCK_LIST=$FORM_list
@@ -589,6 +604,22 @@ $( [ -s $B ] && webui -e < $B | while read d; do echo "<tr><td>$d<td><form class
 <form method=post action=/adblock><input type=hidden name=action value=block>
 <label>Block a name <input name=name placeholder=tracker.example.com required></label><button class=alt>Block</button></form>
 </div></section>
+<h2>DNS</h2>
+<form method=post action=/adblock><input type=hidden name=action value=dns>
+$(for o in "auto|Your upstream router|whatever the internet side gives (default)" \
+    "cloudflare|Cloudflare 1.1.1.1|fast, privacy-focused" "quad9|Quad9 9.9.9.9|blocks known malware domains too" \
+    "google|Google 8.8.8.8|" "custom|Custom|your own servers"; do
+	v=${o%%|*} r=${o#*|}; t=${r%%|*} d=${r#*|}
+	[ "$v" = "${DNS_UPSTREAM:-auto}" ] && c=checked || c=
+	echo "<label class=row><input type=radio name=up value=$v $c><span><b>$t</b>${d:+ &middot; $d}</span></label>"
+done)
+<label>Custom servers <input name=custom value="$(esc "$DNS_CUSTOM")" placeholder="9.9.9.9 149.112.112.112"></label>
+<label class=row><input type=checkbox name=tls value=1 $([ "$DNS_TLS" = 1 ] && echo checked)>
+<span><b>DNS over TLS</b> &middot; encrypted, so the internet provider cannot read or change your lookups (not with "upstream router")</span></label>
+<label>Local domain <input name=domain value="$(esc "${LAN_DOMAIN:-lan}")" maxlength=20></label>
+<button class=alt>Save DNS</button></form>
+<p class=note>Every device gets a name: <code>router.${LAN_DOMAIN:-lan}</code>, and each DHCP or fixed-address device as
+<code>its-name.${LAN_DOMAIN:-lan}</code>$( [ -s $R/local.conf ] && printf ' (now %s names)' "$(grep -c 'A ' $R/local.conf)").</p>
 <h2>Block list</h2>
 <form method=post action=/adblock><input type=hidden name=action value=list>
 <label class=row><input type=radio name=list value=light $([ "$ADBLOCK_LIST" != full ] && echo checked)>
@@ -784,7 +815,7 @@ restore() {
 	ls $T | grep -q . || { errmsg 'No settings found in that text.'; return; }
 	bad=
 	if [ -f $T/settings ]; then
-		grep -v -E "^(#.*|(UPLINK|UPLINK_LAN_GW|UPLINK_PORT|UPLINK_STA_SSID|UPLINK_STA_DEV|AP_ENABLE|AP_SSID|AP_CHANNEL|AP_SCHED|AP_OFF|AP_ON|LOCAL_NET|DHCP_FIRST|DHCP_LAST|ADBLOCK|ADBLOCK_LIST|MQTT|MQTT_MODE|MQTT_HOST|MQTT_PORT|MQTT_USER|MQTT_HA|MQTT_ID)='[^'\\\\\`\$]*')$" \
+		grep -v -E "^(#.*|(UPLINK|UPLINK_LAN_GW|UPLINK_PORT|UPLINK_STA_SSID|UPLINK_STA_DEV|AP_ENABLE|AP_SSID|AP_CHANNEL|AP_SCHED|AP_OFF|AP_ON|LOCAL_NET|DHCP_FIRST|DHCP_LAST|ADBLOCK|ADBLOCK_LIST|MQTT|MQTT_MODE|MQTT_HOST|MQTT_PORT|MQTT_USER|MQTT_HA|MQTT_ID|DNS_UPSTREAM|DNS_CUSTOM|DNS_TLS|LAN_DOMAIN)='[^'\\\\\`\$]*')$" \
 		    $T/settings | grep -q . && bad="$bad settings"
 	fi
 	[ -f $T/static ] && awk '$1 !~ /^([0-9a-f][0-9a-f]:){5}[0-9a-f][0-9a-f]$/ || $2 !~ /^[0-9.]+$/ || $3 !~ /^[A-Za-z0-9-]*$/ || NF > 3 {b = 1} END {exit !b}' $T/static && bad="$bad static"

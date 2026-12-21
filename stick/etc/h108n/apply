@@ -246,10 +246,50 @@ EOT
 
 # $1: upstream DNS server.  Base config on the stick, with the forwarder,
 # the block list switched by ADBLOCK, statistics and a local control socket.
+# Upstream DNS servers ("addr[@port#tls-name]" each) for DNS_UPSTREAM.
+dns_servers() {	# $1: the upstream router (auto)
+	case "$DNS_UPSTREAM" in
+	cloudflare) echo "1.1.1.1@853#cloudflare-dns.com 1.0.0.1@853#cloudflare-dns.com" ;;
+	quad9)	echo "9.9.9.9@853#dns.quad9.net 149.112.112.112@853#dns.quad9.net" ;;
+	google)	echo "8.8.8.8@853#dns.google 8.8.4.4@853#dns.google" ;;
+	custom)	for a in ${DNS_CUSTOM:-$1}; do printf '%s@853 ' $a; done ;;
+	*)	echo "$1" ;;
+	esac
+}
+
+# Names of the local devices: name.LAN_DOMAIN from the fixed addresses and
+# the DHCP leases (sched refreshes them every minute)
+gen_localnames() {
+	d=${LAN_DOMAIN:-lan}
+	{
+		echo "local-zone: \"$d.\" static"
+		echo "local-data: \"router.$d. A $LOCAL_NET.1\""
+		{
+			[ -f $D/static ] && awk 'NF >= 3 {print $3, $2}' $D/static
+			awk '/^lease/ {ip=$2} /client-hostname/ {n=$2; gsub(/[";]/,"",n); print n, ip}' $L 2>/dev/null
+		} | tr 'A-Z' 'a-z' | awk -v d="$d" '$1 ~ /^[a-z0-9][a-z0-9-]*$/ && !($1 in seen) && $1 != "router" {
+			seen[$1] = 1; printf "local-data: \"%s.%s. A %s\"\nlocal-data-ptr: \"%s %s.%s.\"\n", $1, d, $2, $2, $1, d }'
+	} > $R/local.conf.new
+	cmp -s $R/local.conf.new $R/local.conf && { rm -f $R/local.conf.new; touch $R/local.conf; return 1; }
+	mv $R/local.conf.new $R/local.conf
+}
+
 gen_unbound() {
-	awk -v dns="$1" -v ab="$ADBLOCK" '
-	/^server:/ { print; print "\textended-statistics: yes"; next }
-	/forward-addr:/ { print "\tforward-addr: " dns; next }
+	gen_localnames
+	awk -v dns="$(dns_servers "$1")" -v ab="$ADBLOCK" -v tls="$DNS_TLS" -v up="$DNS_UPSTREAM" '
+	/^server:/ { print; print "\textended-statistics: yes"
+		print "\tinclude: \"/tmp/h108n/local.conf\""
+		if (tls == 1 && up != "auto") print "\ttls-cert-bundle: \"/mnt/etc/openssl/cert.pem\""
+		next }
+	/forward-addr:/ {
+		n = split(dns, a, " ")
+		if (tls == 1 && up != "auto") print "\tforward-tls-upstream: yes"
+		for (i = 1; i <= n; i++) {
+			x = a[i]
+			if (!(tls == 1 && up != "auto")) sub(/@.*/, "", x)
+			print "\tforward-addr: " x
+		}
+		next }
 	/include:/ { if (ab != 1) printf "#"; print; next }
 	/pidfile:/ { print "\tpidfile: \"/tmp/unbound.pid\""; next }
 	# blocked names go to a log in /tmp for the statistics page
@@ -382,6 +422,12 @@ dhcp)	pkill -x dhcpd 2>/dev/null; sleep 1
 	[ -n "$i" ] && start_dhcpd "$i"
 	exit 0 ;;
 mqtt)	start_mqtt; exit 0 ;;
+names)	# new DHCP names: add them to the running DNS server
+	if gen_localnames; then
+		sed -n 's/^local-data: "\(.*\)"$/\1/p' $R/local.conf |
+		    unbound-control -c $R/unbound.conf local_datas >/dev/null 2>&1
+	fi
+	exit 0 ;;
 dns)	pkill -x unbound 2>/dev/null
 	# a big list takes a while to free (swap): wait, or port 53 is busy
 	i=0; while pgrep -x unbound >/dev/null && [ $i -lt 60 ]; do sleep 1; i=$((i + 1)); done

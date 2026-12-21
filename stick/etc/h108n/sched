@@ -58,6 +58,9 @@ if [ -f $R/ap.on ]; then
 	fi
 fi
 
+# ---- names of DHCP clients for the DNS (name.lan) ----------------------
+[ /tmp/dhcpd.leases -nt $R/local.conf ] && $D/apply names >/dev/null 2>&1
+
 # ---- devices ---------------------------------------------------------
 want=
 if [ -s $D/blocks ] && [ -s $D/static ]; then

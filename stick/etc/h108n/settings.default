@@ -28,6 +28,11 @@ DHCP_LAST=199
 
 # Ad blocking DNS (unbound with a block list) for local clients
 ADBLOCK=1
+DNS_UPSTREAM=auto		# auto (the upstream router), cloudflare, quad9,
+				# google or custom (DNS_CUSTOM: addresses)
+DNS_CUSTOM=
+DNS_TLS=0			# 1: DNS over TLS to the provider (not with auto)
+LAN_DOMAIN=lan			# devices answer as name.lan
 MQTT=0				# 1: MQTT on (smart home page, Home Assistant)
 MQTT_MODE=local			# local: run a broker here (mosquitto); remote:
 MQTT_HOST=			# use the broker at MQTT_HOST (e.g. Home Assistant's)
