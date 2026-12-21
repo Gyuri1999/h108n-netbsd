@@ -6,12 +6,15 @@
 #   TOOLS    cross tools (nb/tools of a build-all.sh run)
 #   SYSROOT  unpacked sysroot.tgz (artifact "sysroot" of full.yml)
 #   OUT      output directory; the result is $OUT/apps.tar, laid out for /mnt
+#   REPO     this repository (stick-src/), default: the script's parent
 #
-# Programs: mosquitto (MQTT broker) and mosquitto_pub/_sub, no TLS.
+# Programs: mosquitto (MQTT broker) and mosquitto_pub/_sub, no TLS;
+# webui2 (the web interface with streaming uploads).
 # Every binary is checked for lwl/lwr/swl/swr (the Lexra lacks them).
 
 set -eu
 : "${TOOLS:?}" "${SYSROOT:?}" "${OUT:?}"
+REPO=${REPO:-$(cd "$(dirname "$0")/.." && pwd)}
 MOSQ_VER=2.0.22
 MOSQ_SHA256=2f752589ef7db40260b633fbdb536e9a04b446a315138d64a7ff3c14e2de6b68
 
@@ -39,6 +42,9 @@ make -C src $M CFLAGS="$FLAGS" LDFLAGS="--sysroot=$SYSROOT -msoft-float" mosquit
 make -C client $M CFLAGS="$FLAGS" LDFLAGS="--sysroot=$SYSROOT -msoft-float" static_pub static_sub
 cp src/mosquitto "$OUT/root/usr/pkg/sbin/"
 cp client/mosquitto_pub client/mosquitto_sub "$OUT/root/usr/pkg/bin/"
+
+echo ">>> webui2 (stick-src/webui2: the web interface with fast uploads)"
+"$CC" $FLAGS -static -o "$OUT/root/usr/pkg/sbin/webui2" "$REPO/stick-src/webui2/webui2.c" -lcrypt
 
 echo ">>> checking for instructions the Lexra lacks"
 bad=0
