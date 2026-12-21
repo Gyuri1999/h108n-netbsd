@@ -9,6 +9,27 @@
 
 PATH=/sbin:/usr/sbin:/bin:/usr/bin:/mnt/sbin:/mnt/usr/sbin:/mnt/bin:/mnt/usr/bin:/mnt/usr/pkg/bin
 export PATH
+
+# Fast path for file uploads (one request per 9 KB): before the rest of the
+# script is even read.  POST files-up: dir, name, idx, last, data (base64).
+if [ "$PAGE" = files-up ] && [ "$REQUEST_METHOD" = POST ]; then
+	S=/mnt/share
+	# no forks here: every process start costs ~0.1 s on this CPU
+	okpart() { case "$1" in ''|.*|*/*|*[![:print:]]*) return 1 ;; esac; [ ${#1} -le 200 ]; }
+	d=$FORM_dir; okd=1
+	if [ -n "$d" ]; then
+		old=$IFS; IFS=/; for p in $d; do okpart "$p" || okd=; done; IFS=$old
+	fi
+	case "$FORM_idx$FORM_last" in *[!0-9]*|'') okd= ;; esac
+	if [ -z "$okd" ] || ! okpart "$FORM_name" || [ ! -d "$S/$d" ]; then echo 'bad request'; exit 0; fi
+	t="$S/$d/.up.$FORM_name"
+	[ "$FORM_idx" = 0 ] && : > "$t"
+	printf 'begin-base64 644 x\n%s\n====\n' "$(printf '%s' "$FORM_data" | fold -w 76)" | uudecode -p >> "$t" || { echo 'decode failed'; exit 0; }
+	[ "$FORM_idx" = "$FORM_last" ] && mv "$t" "$S/$d/$FORM_name"
+	echo ok
+	exit 0
+fi
+
 D=/mnt/etc/h108n
 R=/tmp/h108n
 . $D/settings.default
@@ -41,6 +62,7 @@ head_() {
 <a href=/wifi $([ "$2" = wifi ] && echo class=on)>Wi-Fi</a>
 <a href=/adblock $([ "$2" = adblock ] && echo class=on)>DNS &amp; ads</a>
 <a href=/home $([ "$2" = home ] && echo class=on)>Smart home</a>
+<a href=/files $([ "$2" = files ] && echo class=on)>Files</a>
 <a href=/system2 $([ "$2" = system ] && echo class=on)>System</a>
 </nav></header><main>
 EOF
@@ -78,7 +100,7 @@ write_settings() {
 		for v in UPLINK UPLINK_LAN_GW UPLINK_PORT UPLINK_STA_SSID UPLINK_STA_DEV AP_ENABLE AP_SSID \
 		    AP_CHANNEL AP_HIDDEN AP_ISOLATE AP_SCHED AP_OFF AP_ON LOCAL_NET DHCP_FIRST DHCP_LAST ADBLOCK ADBLOCK_LIST \
 	    MQTT MQTT_MODE MQTT_HOST MQTT_PORT MQTT_USER MQTT_HA MQTT_ID \
-	    DNS_UPSTREAM DNS_CUSTOM DNS_TLS LAN_DOMAIN TIMEZONE REBOOT_SCHED REBOOT_AT; do
+	    DNS_UPSTREAM DNS_CUSTOM DNS_TLS LAN_DOMAIN TIMEZONE REBOOT_SCHED REBOOT_AT FILES FILES_PUBLIC; do
 			eval "printf '%s=%s\n' $v \"'\$$v'\""
 		done
 	} > $D/settings.tmp && mv $D/settings.tmp $D/settings
@@ -907,7 +929,7 @@ restore() {
 	ls $T | grep -q . || { errmsg 'No settings found in that text.'; return; }
 	bad=
 	if [ -f $T/settings ]; then
-		grep -v -E "^(#.*|(UPLINK|UPLINK_LAN_GW|UPLINK_PORT|UPLINK_STA_SSID|UPLINK_STA_DEV|AP_ENABLE|AP_SSID|AP_CHANNEL|AP_HIDDEN|AP_ISOLATE|AP_SCHED|AP_OFF|AP_ON|LOCAL_NET|DHCP_FIRST|DHCP_LAST|ADBLOCK|ADBLOCK_LIST|MQTT|MQTT_MODE|MQTT_HOST|MQTT_PORT|MQTT_USER|MQTT_HA|MQTT_ID|DNS_UPSTREAM|DNS_CUSTOM|DNS_TLS|LAN_DOMAIN|TIMEZONE|REBOOT_SCHED|REBOOT_AT)='[^'\\\\\`\$]*')$" \
+		grep -v -E "^(#.*|(UPLINK|UPLINK_LAN_GW|UPLINK_PORT|UPLINK_STA_SSID|UPLINK_STA_DEV|AP_ENABLE|AP_SSID|AP_CHANNEL|AP_HIDDEN|AP_ISOLATE|AP_SCHED|AP_OFF|AP_ON|LOCAL_NET|DHCP_FIRST|DHCP_LAST|ADBLOCK|ADBLOCK_LIST|MQTT|MQTT_MODE|MQTT_HOST|MQTT_PORT|MQTT_USER|MQTT_HA|MQTT_ID|DNS_UPSTREAM|DNS_CUSTOM|DNS_TLS|LAN_DOMAIN|TIMEZONE|REBOOT_SCHED|REBOOT_AT|FILES|FILES_PUBLIC)='[^'\\\\\`\$]*')$" \
 		    $T/settings | grep -q . && bad="$bad settings"
 	fi
 	[ -f $T/static ] && awk '$1 !~ /^([0-9a-f][0-9a-f]:){5}[0-9a-f][0-9a-f]$/ || $2 !~ /^[0-9.]+$/ || $3 !~ /^[A-Za-z0-9-]*$/ || NF > 3 {b = 1} END {exit !b}' $T/static && bad="$bad static"
@@ -1272,6 +1294,101 @@ page_logs() {
 	foot
 }
 
+# ---- files on the USB stick -------------------------------------------
+SHARE=/mnt/share
+okpart() { case "$1" in ''|.*|*/*|*[![:print:]]*) return 1 ;; esac; [ ${#1} -le 200 ]; }
+okdir() {
+	[ -z "$1" ] && return 0
+	_o=$IFS; IFS=/; for _p in $1; do okpart "$_p" || { IFS=$_o; return 1; }; done; IFS=$_o
+	[ -d "$SHARE/$1" ]
+}
+
+# POST files-api: action ls|mkdir|rm, dir, name -> JSON or "ok"
+page_filesapi() {
+	[ "$REQUEST_METHOD" = POST ] || return
+	d=$FORM_dir
+	okdir "$d" || { echo '{"err":"no such folder"}'; return; }
+	P="$SHARE${d:+/$d}"
+	case "$FORM_action" in
+	ls)
+		printf '{"dir":"%s","free":"%s","items":[' "$(printf '%s' "$d" | jstr)" \
+		    "$(df -h $SHARE | awk 'NR == 2 {print $4 " free of " $2}')"
+		for f in "$P"/*; do [ -e "$f" ] && stat -f '%HT	%z	%m	%N' "$f"; done 2>/dev/null |
+		    awk -F '\t' -v p="$P/" 'BEGIN { ORS = "" } {
+			n = substr($4, length(p) + 1); gsub(/\\/, "\\\\", n); gsub(/"/, "\\\"", n)
+			printf "%s[\"%s\",%d,%d,%d]", (c++ ? "," : ""), n, ($1 == "Directory"), $2, $3 }'
+		echo ']}' ;;
+	mkdir)
+		okpart "$FORM_name" && mkdir "$P/$FORM_name" && { $D/apply filesauth >/dev/null 2>&1; echo ok; } || echo 'bad name' ;;
+	rm)
+		okpart "$FORM_name" && [ -e "$P/$FORM_name" ] && rm -rf "$P/$FORM_name" && echo ok || echo 'not found' ;;
+	esac
+}
+
+page_files() {
+	head_ Files files
+	if [ "$REQUEST_METHOD" = POST ] && [ "$FORM_action" = settings ]; then
+		[ "$FORM_on" = 1 ] && FILES=1 || FILES=0
+		[ "$FORM_public" = 1 ] && FILES_PUBLIC=1 || FILES_PUBLIC=0
+		write_settings && $D/apply files >/dev/null 2>&1
+		msg 'Saved.'
+	fi
+	cat <<EOF
+<h1>Files <em class=rng id=free></em></h1>
+$( [ "$FILES" = 1 ] || echo "<p class=note>File sharing is off: turn it on below.</p>")
+<div class=crumbs id=crumbs></div>
+<div class=filebar><button onclick="mk()">New folder</button>
+<label class=button>Upload files<input type=file multiple hidden onchange="up(this.files);this.value=''"></label>
+<span class=note id=prog></span></div>
+<div class=drop id=drop>
+<table class=files><thead><tr><th>Name<th>Size<th>Changed<th></thead><tbody id=list></tbody></table>
+<p class=note>Drop files here to upload them.</p></div>
+<h2>Sharing</h2>
+<form method=post action=/files><input type=hidden name=action value=settings>
+<label class=row><input type=checkbox name=on value=1 $([ "$FILES" = 1 ] && echo checked)> Share the folder <code>share</code> of the USB stick</label>
+<label class=row><input type=checkbox name=public value=1 $([ "$FILES_PUBLIC" = 1 ] && echo checked)> Without a password (anyone on the networks can read)</label>
+<button class=alt>Save</button></form>
+<p class=note>Downloads come from <code>http://<span class=host></span>:8080/</code> (user <code>admin</code>, the
+password of this page). Uploads go through this page at about 20&ndash;40 KB/s: fine for documents and photos, slow for films.</p>
+EOF
+	cat <<'EOF'
+<script>
+const $=id=>document.getElementById(id);let dir='';
+const E=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function size(b){const u=['B','KB','MB','GB'];let i=0;while(b>=1024&&i<3){b/=1024;i++}return b.toFixed(i?1:0)+' '+u[i]}
+function when(t){const d=new Date(t*1000);return d.toLocaleDateString()+' '+d.toTimeString().slice(0,5)}
+const dl=p=>location.protocol+'//'+location.hostname+':8080/'+p.split('/').map(encodeURIComponent).join('/');
+document.querySelectorAll('.host').forEach(e=>e.textContent=location.hostname);
+async function api(o){const b=new URLSearchParams(o);const r=await fetch('/files-api',{method:'POST',body:b});return r.text()}
+function icon(n,d){if(d)return'📁';const x=n.split('.').pop().toLowerCase();
+ return {jpg:'🖼️',jpeg:'🖼️',png:'🖼️',gif:'🖼️',heic:'🖼️',mp4:'🎬',mkv:'🎬',mov:'🎬',avi:'🎬',mp3:'🎵',flac:'🎵',m4a:'🎵',pdf:'📕',zip:'🗜️',gz:'🗜️',txt:'📄',doc:'📝',docx:'📝',xls:'📊',xlsx:'📊'}[x]||'📄'}
+async function ls(d){dir=d;let j;try{j=JSON.parse(await api({action:'ls',dir:d}))}catch(e){$('list').innerHTML='<tr><td colspan=4>no answer';return}
+ if(j.err){$('list').innerHTML='<tr><td colspan=4>'+E(j.err);return}
+ $('free').textContent=j.free;const parts=d?d.split('/'):[];
+ $('crumbs').innerHTML='<a href=# onclick="ls(\'\');return false">share</a>'+parts.map((p,i)=>' / <a href=# onclick="ls('+E(JSON.stringify(parts.slice(0,i+1).join('/')))+');return false">'+E(p)+'</a>').join('');
+ const it=j.items.sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]));
+ $('list').innerHTML=(d?`<tr><td colspan=4><a href=# onclick="ls(${E(JSON.stringify(parts.slice(0,-1).join('/')))});return false">⬆ ..</a>`:'')+
+  (it.length?it.map(([n,isd,sz,t])=>{const p=(d?d+'/':'')+n;
+   const a=isd?`<a href=# onclick="ls(${E(JSON.stringify(p))});return false">${E(n)}</a>`:`<a href="${E(dl(p))}" download>${E(n)}</a>`;
+   return `<tr><td>${icon(n,isd)} ${a}<td>${isd?'':size(sz)}<td>${when(t)}<td><button class=x title=Delete onclick="del(${E(JSON.stringify(n))},${isd})">🗑</button>`}).join(''):'<tr><td colspan=4 class=mute>empty folder')}
+async function mk(){const n=prompt('Folder name');if(!n)return;const r=await api({action:'mkdir',dir,name:n});if(r.trim()!='ok')alert(r);ls(dir)}
+async function del(n,isd){if(!confirm('Delete '+n+(isd?' and everything in it':'')+'?'))return;await api({action:'rm',dir,name:n});ls(dir)}
+async function up(files){const CH=9000;
+ for(const f of files){const last=Math.max(0,Math.ceil(f.size/CH)-1);
+  for(let i=0;i<=last;i++){const buf=new Uint8Array(await f.slice(i*CH,(i+1)*CH).arrayBuffer());let s='';for(const b of buf)s+=String.fromCharCode(b);
+   const b=new URLSearchParams({dir,name:f.name,idx:i,last,data:btoa(s)});
+   const r=(await(await fetch('/files-up',{method:'POST',body:b})).text()).trim();
+   if(r!='ok'){alert(f.name+': '+r);break}
+   $('prog').textContent=f.name+' '+Math.round(100*(i+1)/(last+1))+'%'}}
+ $('prog').textContent='';ls(dir)}
+const dr=$('drop');dr.ondragover=e=>{e.preventDefault();dr.classList.add('on')};dr.ondragleave=()=>dr.classList.remove('on');
+dr.ondrop=e=>{e.preventDefault();dr.classList.remove('on');up(e.dataTransfer.files)};
+ls('');
+</script>
+EOF
+	foot
+}
+
 # LAN address.  /etc/h108n.conf also carries the USB boot hook, so only
 # the four address lines are replaced (the ramdisk's page rewrites it).
 page_network() {
@@ -1392,6 +1509,8 @@ backup-full)	page_backup full ;;
 home)		page_home ;;
 tools)		page_tools ;;
 logs)		page_logs ;;
+files)		page_files ;;
+files-api)	page_filesapi ;;
 mqtt-state)	page_mqttstate ;;
 clients)	page_clients ;;
 wifi)		page_wifi ;;

@@ -117,3 +117,11 @@ input.small { width:12em; padding:.25em .5em; font-size:.85em }
 :root[data-theme=light] button.tg { background:#d1d9e0 }
 button.theme { background:none; color:var(--mute); font-size:1.2em; padding:.1em .4em; order:3; margin-left:auto }
 details > summary { cursor:pointer; padding:.3em 0 }
+/* files */
+.crumbs { margin:.2em 0 .8em; font-size:1.05em } .crumbs a { text-decoration:none }
+.filebar { display:flex; gap:.6em; align-items:center; margin-bottom:.8em }
+label.button { display:inline-block; font-weight:600; padding:.5em 1.2em; border-radius:6px; background:#30363d; color:#fff; cursor:pointer }
+:root[data-theme=light] label.button { background:#e6eaef; color:#1f2328 }
+.drop { border:2px dashed transparent; border-radius:12px; transition:border-color .2s } .drop.on { border-color:var(--acc) }
+table.files td:first-child a { text-decoration:none; color:var(--fg) } table.files td:first-child a:hover { color:var(--acc) }
+table.files th { width:auto }

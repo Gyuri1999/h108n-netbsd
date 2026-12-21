@@ -215,6 +215,28 @@ start_mqtt() {
 	fi
 }
 
+# File sharing: httpd(8) serves /mnt/share read-only on port 8080 (folder
+# listings); the web page uploads and deletes.  Unless FILES_PUBLIC=1 every
+# folder gets a .htpasswd with the web interface's admin password.
+SHARE=/mnt/share
+files_auth() {
+	if [ "$FILES_PUBLIC" = 1 ] || [ ! -s /etc/webui.passwd ]; then
+		find $SHARE -name .htpasswd -exec rm -f {} + 2>/dev/null
+	else
+		awk 'NR == 1 && NF { print "admin:" $1 }' /etc/webui.passwd > $R/htpasswd
+		find $SHARE -type d | while read d; do
+			cmp -s $R/htpasswd "$d/.htpasswd" || { cp $R/htpasswd "$d/.htpasswd"; chmod 600 "$d/.htpasswd"; }
+		done
+	fi
+}
+start_files() {
+	pkill -f 'libexec/httpd' 2>/dev/null
+	[ "$FILES" = 1 ] || return 0
+	mkdir -p $SHARE
+	files_auth
+	/mnt/usr/libexec/httpd -b -X -I 8080 -P $R/httpd.pid $SHARE
+}
+
 # history sampler for the web interface (one copy)
 start_collect() {
 	pid=$(cat $R/collect.pid 2>/dev/null)
@@ -447,6 +469,8 @@ dhcp)	pkill -x dhcpd 2>/dev/null; sleep 1
 	[ -n "$i" ] && start_dhcpd "$i"
 	exit 0 ;;
 mqtt)	start_mqtt; exit 0 ;;
+files)	start_files; exit 0 ;;
+filesauth) files_auth; exit 0 ;;
 nat|npf) # nat: the uplink's address changed (DHCP), NAT to the new one;
 	# npf: reload the rules anyway (port forwards changed)
 	m=$1
@@ -483,3 +507,4 @@ port)	start_port_uplink ;;
 *)	start_lan_uplink ;;
 esac
 start_mqtt	# after the uplink: the broker may be on the other side
+start_files

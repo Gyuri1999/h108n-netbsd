@@ -38,6 +38,8 @@ DNS_UPSTREAM=auto		# auto (the upstream router), cloudflare, quad9,
 DNS_CUSTOM=
 DNS_TLS=0			# 1: DNS over TLS to the provider (not with auto)
 LAN_DOMAIN=lan			# devices answer as name.lan
+FILES=1				# share /mnt/share: downloads on port 8080, the
+FILES_PUBLIC=0			# Files page for the rest; PUBLIC=1: no password
 MQTT=0				# 1: MQTT on (smart home page, Home Assistant)
 MQTT_MODE=local			# local: run a broker here (mosquitto); remote:
 MQTT_HOST=			# use the broker at MQTT_HOST (e.g. Home Assistant's)
