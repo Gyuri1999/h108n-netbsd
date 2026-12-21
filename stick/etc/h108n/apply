@@ -197,6 +197,7 @@ start_mqtt() {
 	# Home Assistant: the router announces itself and takes commands; the
 	# listener's will marks it offline if the router goes away
 	if [ "$MQTT_HA" = 1 ]; then
+		rm -f $R/presence.sent		# announce the trackers again
 		$D/mqtt-ha discovery >/dev/null 2>&1
 		( mq mosquitto_sub -i "$MQ_ID-cmd" -t "h108n/$MQ_ID/set/#" -v \
 		    --will-topic "h108n/$MQ_ID/status" --will-payload offline --will-retain 2>/dev/null |

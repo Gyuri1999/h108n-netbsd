@@ -813,7 +813,7 @@ page_clients() {
 		b = $5 ? "<span class=mute>fixed</span>" : "<button type=button class=alt onclick=\"fix(this)\" data-mac=\"" $3 "\" data-ip=\"" $2 "\" data-name=\"" $1 "\">Fix address</button>"
 		printf "<tr><td>%s<td>%s<td><code>%s</code><td>%s<td>%s\n", ($1==""?"&ndash;":$1), $2, $3, $4, b }'
 	echo '</table>'
-	echo '<h2>Fixed addresses</h2><table><tr><th>Name<th>Address<th>Hardware address<th>Internet<th>'
+	echo '<h2>Fixed addresses</h2><p class=note>These devices also show as home / away (and in Home Assistant, as device trackers, when MQTT is on).</p><table><tr><th>Name<th>Address<th>Hardware address<th>Internet<th>'
 	if [ -s $S ]; then
 		blocked=" $(cat $R/blocked 2>/dev/null) "
 		sort -t . -k 4 -n $S | webui -e | while read m ip nm; do
@@ -824,7 +824,12 @@ page_clients() {
 			'')	rule="always on" ;;
 			*)	rule="off $1&ndash;$2" ;;
 			esac
-			echo "<tr><td>$nm<td>$ip<td><code>$m</code><td>$st <span class=mute>($rule)</span><br>"
+			pr=$(awk -v m="$m" -v t=$(date +%s) '$1 == m { a = t - $3
+			    if (a < 3600) w = int(a / 60) " min"; else if (a < 86400) w = int(a / 3600) " h"; else w = int(a / 86400) " d"
+			    if ($2 == "home") print "<span class=ok>&#127968; home</span>"
+			    else if ($3 > 0) print "<span class=mute>away, seen " w " ago</span>"
+			    else print "<span class=mute>away</span>" }' $R/presence 2>/dev/null)
+			echo "<tr><td>$nm<br><small>$pr</small><td>$ip<td><code>$m</code><td>$st <span class=mute>($rule)</span><br>"
 			echo "<form class=inline method=post action=/clients><input type=hidden name=action value=block><input type=hidden name=mac value=\"$m\">"
 			if [ "$1" = pause ]; then
 				echo "<input type=hidden name=mode value=none><button>Resume</button></form>"

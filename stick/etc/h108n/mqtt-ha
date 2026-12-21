@@ -8,6 +8,8 @@
 #                       rates come from the last two history samples)
 #   mqtt-ha cmd T P     a command from h108n/ID/set/... (apply runs a
 #                       listener that calls this)
+#   mqtt-ha presence    who is home: one device_tracker per fixed-address
+#                       device, published when it changes (sched)
 #   mqtt-ha remove      take the device out of Home Assistant
 #
 # Topics: h108n/ID/state (JSON), h108n/ID/status (online/offline),
@@ -58,11 +60,31 @@ discovery)
 	cfg button reboot "\"name\":\"Reboot\",\"cmd_t\":\"$B/set/reboot\",\"dev_cla\":\"restart\""
 	cfg button restart "\"name\":\"Restart network\",\"cmd_t\":\"$B/set/restart\",\"ic\":\"mdi:restart\""
 	;;
+presence)
+	[ -f $R/presence ] || exit 0
+	# announce trackers not announced yet, publish states that changed
+	touch $R/presence.sent
+	while read mac st last name; do
+		id=$(echo $mac | tr -d :)
+		if ! grep -q "^$mac " $R/presence.sent; then
+			mq mosquitto_pub -r -t "homeassistant/device_tracker/${MQ_ID}_$id/config" -m "{\"uniq_id\":\"${MQ_ID}_trk_$id\",\"name\":null,\"stat_t\":\"$B/presence/$id\",\"pl_home\":\"home\",\"pl_not_home\":\"not_home\",\"source_type\":\"router\",\"dev\":{\"ids\":[\"h108n_trk_$id\"],\"name\":\"$name\",\"cns\":[[\"mac\",\"$mac\"]],\"via_device\":\"h108n_$MAC\"}}"
+		fi
+		if ! grep -q "^$mac $st\$" $R/presence.sent; then
+			[ $st = home ] && p=home || p=not_home
+			mq mosquitto_pub -r -t "$B/presence/$id" -m $p
+		fi
+	done < $R/presence
+	awk '{print $1, $2}' $R/presence > $R/presence.sent
+	;;
 remove)
 	for c in sensor/cpu sensor/mem sensor/down sensor/up sensor/wifi_clients sensor/leases sensor/dns \
 	    sensor/ads sensor/uptime sensor/new_device binary_sensor/internet switch/wifi switch/adblock button/reboot button/restart; do
 		mq mosquitto_pub -r -t "homeassistant/${c%/*}/${MQ_ID}_${c#*/}/config" -n
 	done
+	[ -f $R/presence ] && while read mac st last name; do
+		mq mosquitto_pub -r -t "homeassistant/device_tracker/${MQ_ID}_$(echo $mac | tr -d :)/config" -n
+	done < $R/presence
+	rm -f $R/presence.sent
 	mq mosquitto_pub -r -t "$B/status" -m offline
 	;;
 state)

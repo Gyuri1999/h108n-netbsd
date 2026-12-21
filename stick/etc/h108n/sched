@@ -97,6 +97,29 @@ if [ -n "$seen" ]; then
 	done
 fi
 
+# ---- who is home --------------------------------------------------------
+# Devices with a fixed address: home while associated to the access point
+# or answering on the network (a ping refreshes the ARP table); away after
+# 5 minutes without either.  $R/presence: "mac home|away last-seen name".
+if [ -s $D/static ]; then
+	t=$(date +%s)
+	assoc=$(wlanctl rtwe0 2>/dev/null | awk '/^rtwe0: mac/ {m=$3} /assoc-id/ && $2 != 0 {print m}')
+	while read mac ip name; do
+		[ -n "$ip" ] && ping -n -c 1 -w 1 $ip >/dev/null 2>&1 &
+	done < $D/static
+	wait
+	arps=$(arp -an 2>/dev/null | awk '$4 ~ /:/ && $4 != "(incomplete)" {print $4}')
+	while read mac ip name; do
+		[ -n "$mac" ] || continue
+		last=$(awk -v m="$mac" '$1 == m {print $3}' $R/presence 2>/dev/null)
+		case " $(echo $assoc $arps) " in *" $mac "*) last=$t ;; esac
+		[ $(( t - ${last:-0} )) -lt 300 ] && st=home || st=away
+		echo "$mac $st ${last:-0} $name"
+	done < $D/static > $R/presence.new
+	mv $R/presence.new $R/presence
+	$D/mqtt-ha presence >/dev/null 2>&1 &	# Home Assistant (if on)
+fi
+
 # ---- devices ---------------------------------------------------------
 want=
 if [ -s $D/blocks ] && [ -s $D/static ]; then
