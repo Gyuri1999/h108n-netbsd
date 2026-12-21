@@ -29,6 +29,9 @@ DHCP_FIRST=100
 DHCP_LAST=199
 
 # Ad blocking DNS (unbound with a block list) for local clients
+TIMEZONE=Europe/Athens		# for the clock, the schedules and the graphs
+REBOOT_SCHED=0			# 1: restart the router every day at REBOOT_AT
+REBOOT_AT=04:00
 ADBLOCK=1
 DNS_UPSTREAM=auto		# auto (the upstream router), cloudflare, quad9,
 				# google or custom (DNS_CUSTOM: addresses)

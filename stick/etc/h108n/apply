@@ -48,6 +48,9 @@ noaddr() {
 log() { echo "h108n: $*"; echo "$(date '+%H:%M:%S') $*" >> $R/log; }
 
 devnodes() {
+	# time zone: /etc is the memory disk, the zone files are on the stick
+	z=/mnt/usr/share/zoneinfo/${TIMEZONE:-UTC}
+	[ -f "$z" ] && [ "$(readlink /etc/localtime 2>/dev/null)" != "$z" ] && ln -sf "$z" /etc/localtime
 	[ -e /dev/bpf ] || mknod /dev/bpf c 11 0
 	[ -e /dev/bpf0 ] || mknod /dev/bpf0 c 11 0	# dhcpd opens bpfN
 	[ -e /dev/npf ] || mknod /dev/npf c 198 0

@@ -109,3 +109,11 @@ table.topics td.pl { font-family:ui-monospace,monospace; font-size:.8em; word-br
 table.topics th { position:sticky; top:0; background:var(--card); width:auto }
 table.topics td button { padding:.15em .6em }
 input.small { width:12em; padding:.25em .5em; font-size:.85em }
+/* light theme (header button; the choice stays in the browser) */
+:root[data-theme=light] { --fg:#1f2328; --mute:#59636e; --line:#d1d9e0; --bg:#f6f8fa; --card:#ffffff; --acc:#0969da }
+:root[data-theme=light] header { background:#ffffff }
+:root[data-theme=light] pre, :root[data-theme=light] table.topics td.pl { color:#1f2328 }
+:root[data-theme=light] button.alt { background:#e6eaef; color:#1f2328 }
+:root[data-theme=light] button.tg { background:#d1d9e0 }
+button.theme { background:none; color:var(--mute); font-size:1.2em; padding:.1em .4em; order:3; margin-left:auto }
+details > summary { cursor:pointer; padding:.3em 0 }

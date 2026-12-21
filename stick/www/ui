@@ -30,8 +30,10 @@ head_() {
 	cat <<EOF
 <!DOCTYPE html><html><head><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1">
-<title>H108N: $1</title><link rel=stylesheet href=/style.css></head><body>
-<header><a class=brand href=/>H108N<small>NetBSD router</small></a><nav>
+<title>H108N: $1</title><link rel=stylesheet href=/style.css>
+<script>document.documentElement.dataset.theme=localStorage.theme||'dark'</script></head><body>
+<header><a class=brand href=/>H108N<small>NetBSD router</small></a>
+<button class=theme title="Light / dark" onclick="const t=document.documentElement.dataset.theme=='light'?'dark':'light';document.documentElement.dataset.theme=localStorage.theme=t">&#9680;</button><nav>
 <a href=/ $([ "$2" = dash ] && echo class=on)>Dashboard</a>
 <a href=/history $([ "$2" = history ] && echo class=on)>History</a>
 <a href=/clients $([ "$2" = clients ] && echo class=on)>Devices</a>
@@ -76,7 +78,7 @@ write_settings() {
 		for v in UPLINK UPLINK_LAN_GW UPLINK_PORT UPLINK_STA_SSID UPLINK_STA_DEV AP_ENABLE AP_SSID \
 		    AP_CHANNEL AP_HIDDEN AP_ISOLATE AP_SCHED AP_OFF AP_ON LOCAL_NET DHCP_FIRST DHCP_LAST ADBLOCK ADBLOCK_LIST \
 	    MQTT MQTT_MODE MQTT_HOST MQTT_PORT MQTT_USER MQTT_HA MQTT_ID \
-	    DNS_UPSTREAM DNS_CUSTOM DNS_TLS LAN_DOMAIN; do
+	    DNS_UPSTREAM DNS_CUSTOM DNS_TLS LAN_DOMAIN TIMEZONE REBOOT_SCHED REBOOT_AT; do
 			eval "printf '%s=%s\n' $v \"'\$$v'\""
 		done
 	} > $D/settings.tmp && mv $D/settings.tmp $D/settings
@@ -861,7 +863,7 @@ restore() {
 	ls $T | grep -q . || { errmsg 'No settings found in that text.'; return; }
 	bad=
 	if [ -f $T/settings ]; then
-		grep -v -E "^(#.*|(UPLINK|UPLINK_LAN_GW|UPLINK_PORT|UPLINK_STA_SSID|UPLINK_STA_DEV|AP_ENABLE|AP_SSID|AP_CHANNEL|AP_HIDDEN|AP_ISOLATE|AP_SCHED|AP_OFF|AP_ON|LOCAL_NET|DHCP_FIRST|DHCP_LAST|ADBLOCK|ADBLOCK_LIST|MQTT|MQTT_MODE|MQTT_HOST|MQTT_PORT|MQTT_USER|MQTT_HA|MQTT_ID|DNS_UPSTREAM|DNS_CUSTOM|DNS_TLS|LAN_DOMAIN)='[^'\\\\\`\$]*')$" \
+		grep -v -E "^(#.*|(UPLINK|UPLINK_LAN_GW|UPLINK_PORT|UPLINK_STA_SSID|UPLINK_STA_DEV|AP_ENABLE|AP_SSID|AP_CHANNEL|AP_HIDDEN|AP_ISOLATE|AP_SCHED|AP_OFF|AP_ON|LOCAL_NET|DHCP_FIRST|DHCP_LAST|ADBLOCK|ADBLOCK_LIST|MQTT|MQTT_MODE|MQTT_HOST|MQTT_PORT|MQTT_USER|MQTT_HA|MQTT_ID|DNS_UPSTREAM|DNS_CUSTOM|DNS_TLS|LAN_DOMAIN|TIMEZONE|REBOOT_SCHED|REBOOT_AT)='[^'\\\\\`\$]*')$" \
 		    $T/settings | grep -q . && bad="$bad settings"
 	fi
 	[ -f $T/static ] && awk '$1 !~ /^([0-9a-f][0-9a-f]:){5}[0-9a-f][0-9a-f]$/ || $2 !~ /^[0-9.]+$/ || $3 !~ /^[A-Za-z0-9-]*$/ || NF > 3 {b = 1} END {exit !b}' $T/static && bad="$bad static"
@@ -1207,6 +1209,23 @@ EOF
 	foot
 }
 
+# ---- logs ------------------------------------------------------------
+page_logs() {
+	head_ Logs system
+	echo '<h1>Logs</h1>'
+	for l in "Router events|tail -n 60 $R/log" "Kernel|dmesg | tail -n 80" \
+	    "Blocked by ad blocking (last 40)|awk '\$5 == \"always_nxdomain\"' $R/dns.log | tail -n 40" \
+	    "MQTT broker|tail -n 40 $R/mqtt-broker.log" "Ad block list updates|cat $R/adblock.log"; do
+		t=${l%%|*} c=${l#*|}
+		o=$(eval "$c" 2>/dev/null)
+		[ -n "$o" ] || continue
+		echo "<details $( [ "$t" = "Router events" ] && echo open)><summary><b>$t</b></summary><pre>"
+		printf '%s\n' "$o" | webui -e
+		echo '</pre></details>'
+	done
+	foot
+}
+
 # LAN address.  /etc/h108n.conf also carries the USB boot hook, so only
 # the four address lines are replaced (the ramdisk's page rewrites it).
 page_network() {
@@ -1253,6 +1272,18 @@ page_system2() {
 		reboot)	msg 'Rebooting; back in about a minute.'
 			( sleep 2; reboot ) </dev/null >/dev/null 2>&1 & ;;
 		apply)	apply_later; msg 'Restarting the network services.' ;;
+		clock)	ok=1
+			case "$FORM_tz" in ''|*..*|*[!A-Za-z0-9/_+-]*) ok= ;; esac
+			[ -n "$ok" ] && [ -f "/mnt/usr/share/zoneinfo/$FORM_tz" ] || { errmsg 'Unknown time zone.'; ok=; }
+			[ "$FORM_rs" = 1 ] && { is_hhmm "$FORM_rat" || { errmsg 'Restart time: like 04:00.'; ok=; }; }
+			if [ -n "$ok" ]; then
+				TIMEZONE=$FORM_tz
+				[ "$FORM_rs" = 1 ] && REBOOT_SCHED=1 || REBOOT_SCHED=0
+				is_hhmm "$FORM_rat" && REBOOT_AT=$FORM_rat
+				write_settings
+				ln -sf "/mnt/usr/share/zoneinfo/$TIMEZONE" /etc/localtime
+				msg "Saved. Local time: $(date '+%H:%M, %a %d %b')."
+			fi ;;
 		restore) restore ;;
 		esac
 	fi
@@ -1272,8 +1303,19 @@ done)
 <p>Restart the network services with the current settings.</p><button class=alt>Restart services</button></form>
 <form method=post action=/system2><input type=hidden name=action value=reboot>
 <p>Restart the whole router.</p><button class=danger onclick="return confirm('Reboot now?')">Reboot</button></form>
-<p class=note>More: <a href=/tools>tools (ping, speed test, Wake-on-LAN)</a> &middot; <a href=/status>full status</a> &middot; <a href=/network>LAN address</a>
+<p class=note>More: <a href=/tools>tools (ping, speed test, Wake-on-LAN)</a> &middot; <a href=/logs>logs</a> &middot; <a href=/status>full status</a> &middot; <a href=/network>LAN address</a>
 &middot; <a href=/ssh>SSH keys</a> &middot; <a href=/system>save settings to flash</a></p>
+<h2>Clock and restarts</h2>
+<form method=post action=/system2><input type=hidden name=action value=clock>
+<label>Time zone <select name=tz>
+$(cd /mnt/usr/share/zoneinfo 2>/dev/null && for r in Europe Asia America Africa Australia Atlantic Pacific; do
+	for z in $r/*; do [ -f "$z" ] || continue
+		[ "$z" = "${TIMEZONE:-UTC}" ] && echo "<option selected>$z</option>" || echo "<option>$z</option>"; done; done; echo "<option $([ "$TIMEZONE" = UTC ] && echo selected)>UTC</option>")
+</select></label>
+<label class=row><input type=checkbox name=rs value=1 $([ "$REBOOT_SCHED" = 1 ] && echo checked)> Restart the router every day at
+<input type=time name=rat value="$(esc "${REBOOT_AT:-04:00}")" style="width:auto"></label>
+<button class=alt>Save</button></form>
+<p class=note>Now: $(date '+%H:%M, %A %d %B %Y'). The clock is set from the internet at every start.</p>
 <h2>Backup</h2>
 <form method=post action=/system2 id=rs><input type=hidden name=action value=restore>
 <p>Save the router's settings (internet source, Wi-Fi, fixed addresses, allow and block lists) as a text file.</p>
@@ -1303,6 +1345,7 @@ backup)		page_backup ;;
 backup-full)	page_backup full ;;
 home)		page_home ;;
 tools)		page_tools ;;
+logs)		page_logs ;;
 mqtt-state)	page_mqttstate ;;
 clients)	page_clients ;;
 wifi)		page_wifi ;;
