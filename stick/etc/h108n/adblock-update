@@ -1,0 +1,41 @@
+#!/mnt/bin/sh
+# Download the StevenBlack unified hosts list and turn it into unbound
+# local zones (/mnt/etc/unbound/blocklist.conf), then reload unbound.
+# Names in /mnt/etc/h108n/allowlist (one per line) are never blocked.
+PATH=/sbin:/usr/sbin:/bin:/usr/bin:/mnt/sbin:/mnt/usr/sbin:/mnt/bin:/mnt/usr/bin
+U=https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts
+T=/mnt/tmp/adblock.$$
+mkdir -p /mnt/tmp
+echo "$(date '+%H:%M:%S') downloading $U"
+ftp -V -o $T.hosts "$U" || { echo "download failed"; rm -f $T.*; exit 1; }
+echo "$(date '+%H:%M:%S') converting"
+awk -v allow=/mnt/etc/h108n/allowlist '
+BEGIN { while ((getline a < allow) > 0) ok[tolower(a)] = 1 }
+{ sub(/#.*/, "") }
+($1 == "0.0.0.0" || $1 == "127.0.0.1") && NF >= 2 {
+	for (i = 2; i <= NF; i++) {
+		d = tolower($i); sub(/\.$/, "", d)
+		if (d !~ /^[a-z0-9_.-]+$/ || d !~ /\./ || d in ok) continue
+		if (d == "localhost.localdomain" || d == "0.0.0.0") continue
+		dom[d] = 1
+	}
+}
+END {
+	n = 0; k = 0
+	for (d in dom) {
+		n++; p = d; covered = 0
+		while ((j = index(p, ".")) > 0) {
+			p = substr(p, j + 1)
+			if (index(p, ".") == 0) break
+			if (p in dom) { covered = 1; break }
+		}
+		if (!covered) { keep[++k] = d }
+	}
+	printf "# StevenBlack/hosts (unified), %d domains (%d after parent folding)\n", n, k
+	for (i = 1; i <= k; i++) printf "local-zone: \"%s.\" always_nxdomain\n", keep[i]
+}' $T.hosts > $T.conf || { echo "conversion failed"; rm -f $T.*; exit 1; }
+head -n 1 $T.conf
+mv $T.conf /mnt/etc/unbound/blocklist.conf && rm -f $T.hosts
+echo "$(date '+%H:%M:%S') restarting the DNS server"
+unbound-control -c /tmp/h108n/unbound.conf reload >/dev/null 2>&1 || /mnt/etc/h108n/apply >/dev/null 2>&1
+echo "$(date '+%H:%M:%S') done"

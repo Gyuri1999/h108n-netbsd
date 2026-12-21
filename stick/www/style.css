@@ -1,0 +1,56 @@
+/* H108N web interface */
+:root { --fg:#e6edf3; --mute:#8b98a6; --line:#2a333d; --bg:#0f141a; --card:#161d25;
+  --acc:#3d8bfd; --ok:#3fb950; --err:#f85149; --rx:#3d8bfd; --tx:#f0883e; --cpu:#a371f7; }
+* { box-sizing:border-box }
+body { margin:0; font:15px/1.5 system-ui,-apple-system,sans-serif; color:var(--fg); background:var(--bg) }
+a { color:var(--acc) }
+header { background:#0b1016; border-bottom:1px solid var(--line); padding:.6em 1em;
+  display:flex; flex-wrap:wrap; gap:.4em 1.6em; align-items:center; position:sticky; top:0; z-index:2 }
+header b, .brand { font-weight:700; font-size:1.15em; color:var(--fg); text-decoration:none }
+.brand small { color:var(--mute); font-weight:400; font-size:.7em; margin-left:.5em }
+header nav { display:flex; gap:.3em; flex-wrap:wrap }
+header nav a { color:var(--mute); text-decoration:none; padding:.3em .7em; border-radius:6px }
+header nav a:hover { color:var(--fg); background:var(--card) }
+header nav a.on { color:var(--fg); background:var(--card); box-shadow:inset 0 -2px var(--acc) }
+main { max-width:72em; margin:0 auto; padding:1.2em }
+h1 { font-size:1.4em; margin:.2em 0 .9em }
+h2 { font-size:.95em; margin:1.6em 0 .5em; color:var(--mute); font-weight:600 }
+h2 em { float:right; font-style:normal; color:var(--fg); font-weight:500 }
+.cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(13em,1fr)); gap:1em; margin-bottom:1em }
+.card, .chart, form, table, pre { background:var(--card); border:1px solid var(--line); border-radius:10px }
+.card { padding:1em 1.1em; display:grid; gap:.15em }
+.card span { color:var(--mute); font-size:.85em }
+.card b { font-size:1.7em; font-weight:650 }
+.card small { color:var(--mute) }
+.charts { display:grid; grid-template-columns:repeat(auto-fit,minmax(22em,1fr)); gap:1em }
+.chart { padding:.2em 1em 1em }
+.chart h2 { margin:.8em 0 .6em }
+svg { width:100%; height:9em; background:linear-gradient(var(--line) 1px,transparent 1px) 0 0/100% 25%;
+  border-radius:6px; border:1px solid var(--line) }
+polyline { fill:none; stroke-width:1.6; vector-effect:non-scaling-stroke; stroke-linejoin:round }
+polyline.rx { stroke:var(--rx) } polyline.tx { stroke:var(--tx) } polyline.cpu { stroke:var(--cpu) }
+svg text { fill:var(--mute); font-size:9px }
+.bar { height:.8em; background:var(--bg); border-radius:1em; overflow:hidden; border:1px solid var(--line); margin-top:.8em }
+.bar i { display:block; height:100%; background:var(--acc); transition:width .6s }
+.bar i.alt { background:var(--tx) }
+.legend { color:var(--mute); font-size:.85em } .legend i { display:inline-block; width:1em; height:3px; vertical-align:middle; margin:0 .3em 0 .8em }
+.legend i.rx { background:var(--rx) } .legend i.tx { background:var(--tx) }
+table { border-collapse:separate; border-spacing:0; width:100%; overflow:hidden; margin-bottom:1em }
+th, td { text-align:left; padding:.5em .8em; border-bottom:1px solid var(--line); vertical-align:top }
+tr:last-child th, tr:last-child td { border-bottom:0 }
+th { color:var(--mute); font-weight:500; width:14em }
+pre { padding:.8em; overflow-x:auto; font-size:12.5px; color:#c9d1d9 }
+code { font-size:.9em }
+form { padding:1.1em; margin:0 0 1em; display:grid; gap:.9em; max-width:40em }
+label { display:grid; gap:.3em; color:var(--mute) }
+label.row { display:flex; gap:.6em; align-items:center; color:var(--fg) }
+input, select, textarea { font:inherit; color:var(--fg); background:var(--bg); padding:.5em .6em;
+  border:1px solid var(--line); border-radius:6px; width:100% }
+label.row input { width:auto }
+input:focus, select:focus { outline:2px solid var(--acc); border-color:transparent }
+button { justify-self:start; font:inherit; font-weight:600; padding:.5em 1.2em; border:0; border-radius:6px;
+  background:var(--acc); color:#fff; cursor:pointer }
+button.alt { background:#30363d } button.danger { background:var(--err) }
+form p { margin:0 }
+.ok { color:var(--ok) } .err { color:var(--err) } .mute { color:var(--mute) }
+.note { color:var(--mute); font-size:.9em } p.note.ok, p.note.err { font-size:1em }

@@ -1,0 +1,23 @@
+# H108N router settings (defaults).  The web interface writes the
+# user's choices to /mnt/etc/h108n/settings; "apply" reads this file
+# first and that one after it.  Secrets are not kept here: the Wi-Fi
+# passphrases live in ap.psk and sta.psk (mode 600) next to this file.
+
+# Internet source: lan (a port of the switch, to an upstream router)
+# or wifi (the built-in radio joins another Wi-Fi as a client).
+UPLINK=lan
+UPLINK_LAN_GW=192.168.1.1	# upstream router on the LAN (lan mode)
+UPLINK_STA_SSID=		# network to join (wifi mode)
+
+# Wi-Fi access point (lan mode only: the radio cannot do both at once)
+AP_ENABLE=1
+AP_SSID=H108N
+AP_CHANNEL=6
+
+# Network handed out to Wi-Fi clients (lan mode) or LAN clients (wifi mode)
+LOCAL_NET=192.168.3		# /24, the router is .1
+DHCP_FIRST=100
+DHCP_LAST=199
+
+# Ad blocking DNS (unbound with a block list) for local clients
+ADBLOCK=1

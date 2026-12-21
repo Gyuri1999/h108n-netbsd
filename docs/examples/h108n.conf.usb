@@ -1,29 +1,48 @@
 # /etc/h108n.conf: sourced by /.profile at boot (kept in flash by saveconf).
 # USB stick with the full NetBSD userland, mounted on /mnt.
-mkdir -p /var/u
-mount_mfs -s 256 swap /var/u 2>/dev/null
-i=0
-for p in a b c d e f g h; do
-	mknod /var/u/sd0$p b 8 $i 2>/dev/null
-	mknod /var/u/rsd0$p c 8 $i 2>/dev/null
-	i=$((i+1))
-done
-# fsck lives on the stick: mount it read-only, check, then mount read-write.
-if mount -r /var/u/sd0c /mnt 2>/dev/null; then
-	[ -e /lib ] || ln -s /mnt/lib /lib
-	[ -e /libexec/ld.elf_so ] || ln -s /mnt/libexec/ld.elf_so /libexec/ld.elf_so
-	/mnt/sbin/fsck_ffs -p /var/u/rsd0c >/dev/null 2>&1 ||
-	    /mnt/sbin/fsck_ffs -y /var/u/rsd0c >/dev/null 2>&1
-	umount /mnt
-fi
-if mount -o noatime /var/u/sd0c /mnt 2>/dev/null; then
-	[ -e /lib ] || ln -s /mnt/lib /lib
-	[ -e /usr/lib ] || ln -s /mnt/usr/lib /usr/lib
-	[ -e /libexec/ld.elf_so ] || ln -s /mnt/libexec/ld.elf_so /libexec/ld.elf_so
-	[ -e /usr/libexec/ld.elf_so ] || ln -s /mnt/usr/libexec/ld.elf_so /usr/libexec/ld.elf_so
-	USBPATH=/mnt/usr/sbin:/mnt/usr/bin:/mnt/sbin:/mnt/bin
-	PATH=$PATH:$USBPATH; export PATH
-	echo "PATH=\$PATH:$USBPATH; export PATH" >> /root/.profile
-	echo "usb: stick mounted on /mnt, its programs are in PATH"
-	[ -f /mnt/etc/hostapd.conf ] && [ -x /mnt/etc/rc.wifi ] && /mnt/etc/rc.wifi
+# Run once (the /tmp mfs is the marker): the web pages also source this
+# file for IPADDR and friends.
+# (mount_mfs returns before the file system is mounted: wait for it.)
+mfs_on() { mount | grep -q " on $1 type mfs"; }
+if ! mfs_on /tmp; then
+	# /tmp in RAM: the ramdisk root has only ~90 inodes for new files
+	mount_mfs -s 4096 swap /tmp 2>/dev/null
+	mkdir -p /var/u
+	mount_mfs -s 256 swap /var/u 2>/dev/null
+	i=0; while ! { mfs_on /tmp && mfs_on /var/u; } && [ $i -lt 20 ]; do
+		sleep 1; i=$((i+1))
+	done
+	i=0
+	for p in a b c d e f g h; do
+		mknod /var/u/sd0$p b 8 $i 2>/dev/null
+		mknod /var/u/rsd0$p c 8 $i 2>/dev/null
+		i=$((i+1))
+	done
+	# fsck lives on the stick: mount it read-only, check, then mount read-write.
+	if mount -r /var/u/sd0c /mnt 2>/dev/null; then
+		[ -e /lib ] || ln -s /mnt/lib /lib
+		[ -e /libexec/ld.elf_so ] || ln -s /mnt/libexec/ld.elf_so /libexec/ld.elf_so
+		/mnt/sbin/fsck_ffs -p /var/u/rsd0c >/dev/null 2>&1 ||
+		    /mnt/sbin/fsck_ffs -y /var/u/rsd0c >/dev/null 2>&1
+		umount /mnt
+	fi
+	if mount -o noatime /var/u/sd0c /mnt 2>/dev/null; then
+		[ -e /lib ] || ln -s /mnt/lib /lib
+		[ -e /usr/lib ] || ln -s /mnt/usr/lib /usr/lib
+		[ -e /libexec/ld.elf_so ] || ln -s /mnt/libexec/ld.elf_so /libexec/ld.elf_so
+		[ -e /usr/libexec/ld.elf_so ] || ln -s /mnt/usr/libexec/ld.elf_so /usr/libexec/ld.elf_so
+		USBPATH=/mnt/usr/sbin:/mnt/usr/bin:/mnt/sbin:/mnt/bin
+		PATH=$PATH:$USBPATH; export PATH
+		echo "PATH=\$PATH:$USBPATH; export PATH" >> /root/.profile
+		echo "usb: stick mounted on /mnt, its programs are in PATH"
+		if [ -x /mnt/etc/h108n/apply ]; then
+			# web pages and router services from the stick
+			[ -f /var/www/ui.base ] || mv /var/www/ui /var/www/ui.base
+			ln -sf /mnt/www/ui /var/www/ui
+			ln -sf /mnt/www/style.css /var/www/style.css
+			/mnt/etc/h108n/apply boot
+		elif [ -f /mnt/etc/hostapd.conf ] && [ -x /mnt/etc/rc.wifi ]; then
+			/mnt/etc/rc.wifi
+		fi
+	fi
 fi

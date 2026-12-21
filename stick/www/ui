@@ -1,0 +1,388 @@
+#!/mnt/bin/sh
+#
+# H108N web interface, pages that live on the USB stick.  webui(8) on the
+# ramdisk runs this for each request after the login check (it is linked
+# as /var/www/ui at boot).  In: REQUEST_METHOD, PAGE, FORM_* (decoded).
+# Out: the response body.  Pages it does not know go to the ramdisk's own
+# script (/var/www/ui.base).  Anything from outside or from a command goes
+# through "webui -e" before it is printed.
+
+PATH=/sbin:/usr/sbin:/bin:/usr/bin:/mnt/sbin:/mnt/usr/sbin:/mnt/bin:/mnt/usr/bin
+export PATH
+D=/mnt/etc/h108n
+R=/tmp/h108n
+. $D/settings.default
+[ -f $D/settings ] && . $D/settings
+
+esc() { printf '%s' "$1" | webui -e; }
+
+head_() {
+	cat <<EOF
+<!DOCTYPE html><html><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1">
+<title>H108N: $1</title><link rel=stylesheet href=/style.css></head><body>
+<header><a class=brand href=/>H108N<small>NetBSD router</small></a><nav>
+<a href=/ $([ "$2" = dash ] && echo class=on)>Dashboard</a>
+<a href=/clients $([ "$2" = clients ] && echo class=on)>Devices</a>
+<a href=/internet $([ "$2" = internet ] && echo class=on)>Internet</a>
+<a href=/wifi $([ "$2" = wifi ] && echo class=on)>Wi-Fi</a>
+<a href=/adblock $([ "$2" = adblock ] && echo class=on)>Ad blocking</a>
+<a href=/system2 $([ "$2" = system ] && echo class=on)>System</a>
+</nav></header><main>
+EOF
+}
+foot() { echo '</main></body></html>'; }
+msg() { echo "<p class='note ok'>$1</p>"; }
+errmsg() { echo "<p class='note err'>$1</p>"; }
+
+is_ip() {
+	case "$1" in
+	*[!0-9.]*|*..*|.*|*.) return 1 ;;
+	esac
+	old_ifs=$IFS; IFS=.; set -- $1; IFS=$old_ifs
+	[ $# -eq 4 ] || return 1
+	for o; do [ ${#o} -le 3 ] && [ "$o" -le 255 ] || return 1; done
+}
+# SSID: 1..32 printable characters, none of the ones that need quoting
+is_ssid() {
+	case "$1" in
+	''|*[\'\"\\\`\$]*) return 1 ;;
+	esac
+	[ ${#1} -le 32 ] && [ -z "$(printf '%s' "$1" | tr -d '[:print:]')" ]
+}
+is_psk() {
+	case "$1" in
+	*[\'\"\\\`\$]*) return 1 ;;
+	esac
+	[ ${#1} -ge 8 ] && [ ${#1} -le 63 ] &&
+	    [ -z "$(printf '%s' "$1" | tr -d '[:print:]')" ]
+}
+
+write_settings() {
+	{
+		echo "# written by the web interface"
+		for v in UPLINK UPLINK_LAN_GW UPLINK_STA_SSID AP_ENABLE AP_SSID \
+		    AP_CHANNEL LOCAL_NET DHCP_FIRST DHCP_LAST ADBLOCK; do
+			eval "printf '%s=%s\n' $v \"'\$$v'\""
+		done
+	} > $D/settings.tmp && mv $D/settings.tmp $D/settings
+}
+# run apply after this page has gone out (it may cut the connection)
+apply_later() {
+	( sleep 2; $D/apply >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
+}
+
+# ---- JSON for the dashboard -------------------------------------------
+page_api() {
+	set -- $(sysctl -n kern.cp_time | tr -c '0-9' ' ')
+	cpu="$1,$2,$3,$4,$5"
+	now=$(date +%s)
+	up=$(cat $R/boot 2>/dev/null)
+	mem=$(vmstat -s | awk '
+	    /bytes per page/ {ps=$1} /pages managed/ {m=$1}
+	    /pages free$/ {f=$1} END {printf "%d,%d", m*ps, f*ps}')
+	swap=$(swapctl -lk 2>/dev/null | awk 'NR>1 {t+=$2; u+=$3} END {printf "%d,%d", t*1024, u*1024}')
+	nets=$(netstat -ibn | awk '$3 ~ /^<Link/ && ($1=="rtsw0" || $1=="rtwe0") {
+	    printf "%s\"%s\":[%s,%s]", n++ ? "," : "", $1, $(NF-1), $NF }')
+	sta=$(wlanctl rtwe0 2>/dev/null | grep -c '^rtwe0: mac')
+	[ "$sta" -gt 0 ] && sta=$((sta - 1))
+	leases=$(awk '/^lease/ {ip=$2} /binding state active/ {a[ip]=1}
+	    END {print length(a)}' /tmp/dhcpd.leases 2>/dev/null)
+	dns=$(unbound-control -c $R/unbound.conf stats_noreset 2>/dev/null | awk -F= '
+	    $1=="total.num.queries" {q=$2} $1=="num.answer.rcode.NXDOMAIN" {b=$2}
+	    END {printf "%d,%d", q, b}')
+	gw=$(route -n get default 2>/dev/null | awk '/gateway:/ {print $2}')
+	cat <<EOF
+{"now":$now,"boot":${up:-0},"cpu":[$cpu],"mem":[$mem],"swap":[${swap:-0,0}],
+"net":{$nets},"stations":${sta:-0},"leases":${leases:-0},"dns":[${dns:-0,0}],
+"uplink":"$UPLINK","gateway":"$gw","ssid":"$(esc "$AP_SSID")"}
+EOF
+}
+
+page_dash() {
+	head_ Dashboard dash
+	cat <<'EOF'
+<section class=cards>
+<div class=card><span>Internet</span><b id=c-inet>&hellip;</b><small id=c-gw></small></div>
+<div class=card><span>Uptime</span><b id=c-up>&hellip;</b><small>since boot</small></div>
+<div class=card><span>Wi-Fi devices</span><b id=c-sta>&hellip;</b><small id=c-ssid></small></div>
+<div class=card><span>Ads blocked</span><b id=c-ads>&hellip;</b><small id=c-dns></small></div>
+</section>
+<section class=charts>
+<div class=chart><h2>Processor <em id=l-cpu></em></h2><svg id=g-cpu viewBox="0 0 300 100" preserveAspectRatio=none></svg></div>
+<div class=chart><h2>Memory <em id=l-mem></em></h2><div class=bar><i id=b-mem></i></div>
+<p class=note id=t-mem></p><div class=bar><i id=b-swap class=alt></i></div><p class=note id=t-swap></p></div>
+<div class=chart><h2>Wi-Fi traffic <em id=l-wi></em></h2><svg id=g-wi viewBox="0 0 300 100" preserveAspectRatio=none></svg></div>
+<div class=chart><h2>LAN traffic <em id=l-lan></em></h2><svg id=g-lan viewBox="0 0 300 100" preserveAspectRatio=none></svg></div>
+</section>
+<p class=legend><i class=rx></i> received <i class=tx></i> sent &middot; last 4 minutes, every 2 s</p>
+<script>
+const N=120, H={cpu:[],wirx:[],witx:[],lanrx:[],lantx:[]}; let last=null;
+const $=id=>document.getElementById(id);
+function bits(b){const u=['bit/s','kbit/s','Mbit/s'];let i=0;while(b>=1000&&i<2){b/=1000;i++}return b.toFixed(b<10&&i?1:0)+' '+u[i]}
+function bytes(b){const u=['B','KB','MB','GB'];let i=0;while(b>=1024&&i<3){b/=1024;i++}return b.toFixed(i>1?1:0)+' '+u[i]}
+function dur(s){const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return (d?d+'d ':'')+h+'h '+m+'m'}
+function push(a,v){a.push(v);if(a.length>N)a.shift()}
+function draw(id,series,max){const s=$(id);let m=max||Math.max(1,...series.flatMap(x=>x.d));
+ s.innerHTML=series.map(x=>{const p=x.d.map((v,i)=>(300*(i+N-x.d.length)/(N-1)).toFixed(1)+','+(98-96*v/m).toFixed(1)).join(' ');
+ return p?`<polyline class=${x.c} points="${p}"/>`:''}).join('')+`<text x=3 y=11>${x.top?x.top(m):''}</text>`}
+async function tick(){
+ let j; try{j=await (await fetch('/api',{cache:'no-store'})).json()}catch(e){$('c-inet').textContent='no answer';return}
+ if(last){const dt=j.now-last.now||2;
+  const c=j.cpu.map((v,i)=>v-last.cpu[i]), tot=c.reduce((a,b)=>a+b,0)||1, busy=100*(tot-c[4])/tot;
+  push(H.cpu,busy); $('l-cpu').textContent=busy.toFixed(0)+'%';
+  for(const [k,n] of [['wi','rtwe0'],['lan','rtsw0']]){const a=j.net[n],b=last.net[n]; if(!a||!b)continue;
+   const rx=Math.max(0,(a[0]-b[0])*8/dt), tx=Math.max(0,(a[1]-b[1])*8/dt);
+   push(H[k+'rx'],rx); push(H[k+'tx'],tx); $('l-'+k).textContent='↓ '+bits(rx)+'  ↑ '+bits(tx)}
+  draw('g-cpu',[{d:H.cpu,c:'cpu',top:()=> '100%'}],100);
+  draw('g-wi',[{d:H.wirx,c:'rx'},{d:H.witx,c:'tx',top:bits}]);
+  draw('g-lan',[{d:H.lanrx,c:'rx'},{d:H.lantx,c:'tx',top:bits}]);
+ }
+ last=j;
+ $('c-inet').textContent=j.gateway?'Connected':'No route'; $('c-inet').className=j.gateway?'ok':'err';
+ $('c-gw').textContent=(j.uplink=='wifi'?'via Wi-Fi':'via LAN')+(j.gateway?' → '+j.gateway:'');
+ $('c-up').textContent=dur(j.now-j.boot);
+ $('c-sta').textContent=j.stations; $('c-ssid').textContent=j.uplink=='wifi'?'client mode':j.ssid+' · '+j.leases+' leases';
+ $('c-ads').textContent=j.dns[1].toLocaleString(); $('c-dns').textContent='of '+j.dns[0].toLocaleString()+' DNS queries';
+ const used=j.mem[0]-j.mem[1]; $('b-mem').style.width=(100*used/j.mem[0])+'%';
+ $('l-mem').textContent=(100*used/j.mem[0]).toFixed(0)+'%'; $('t-mem').textContent=bytes(used)+' of '+bytes(j.mem[0])+' in use';
+ $('b-swap').style.width=j.swap[0]?(100*j.swap[1]/j.swap[0])+'%':'0'; $('t-swap').textContent='swap on the USB stick: '+bytes(j.swap[1])+' of '+bytes(j.swap[0]);
+}
+tick(); setInterval(tick,2000);
+</script>
+EOF
+	foot
+}
+
+page_clients() {
+	head_ Devices clients
+	echo '<h1>Devices</h1><h2>Addresses handed out (DHCP)</h2>'
+	echo '<table><tr><th>Name<th>Address<th>Hardware address<th>Lease ends'
+	awk '
+	/^lease/ {ip=$2; n=""; m=""; e=""; act=0}
+	/hardware ethernet/ {m=$3; sub(/;/,"",m)}
+	/client-hostname/ {n=$2; gsub(/[";]/,"",n)}
+	/^  ends/ {e=$3" "$4; sub(/;/,"",e)}
+	/binding state active/ {act=1}
+	/^}/ { if (act) row[ip]=n "\t" ip "\t" m "\t" e }
+	END { for (i in row) print row[i] }' /tmp/dhcpd.leases 2>/dev/null |
+	sort | webui -e | awk -F'\t' '{printf "<tr><td>%s<td>%s<td><code>%s</code><td>%s\n", ($1==""?"&ndash;":$1), $2, $3, $4}'
+	echo '</table>'
+	echo '<h2>Connected to the Wi-Fi</h2><pre>'
+	wlanctl rtwe0 2>/dev/null | grep -v "$(ifconfig rtwe0 | awk '/address:/ {print $2}')" | webui -e
+	echo '</pre>'
+	foot
+}
+
+page_wifi() {
+	head_ Wi-Fi wifi
+	echo '<h1>Wi-Fi access point</h1>'
+	if [ "$REQUEST_METHOD" = POST ]; then
+		ok=1
+		is_ssid "$FORM_ssid" || { errmsg 'Name: 1 to 32 characters, no quotes, \, ` or $.'; ok=; }
+		case "$FORM_channel" in [1-9]|1[0-3]) ;; *) errmsg 'Channel: 1 to 13.'; ok= ;; esac
+		[ -z "$FORM_psk" ] || is_psk "$FORM_psk" ||
+		    { errmsg 'Password: 8 to 63 characters, no quotes, \, ` or $.'; ok=; }
+		[ -n "$FORM_psk" ] || [ -s $D/ap.psk ] || { errmsg 'Set a password.'; ok=; }
+		if [ -n "$ok" ]; then
+			AP_SSID=$FORM_ssid AP_CHANNEL=$FORM_channel
+			[ "$FORM_enable" = 1 ] && AP_ENABLE=1 || AP_ENABLE=0
+			if [ -n "$FORM_psk" ]; then
+				( umask 077; printf '%s\n' "$FORM_psk" > $D/ap.psk )
+			fi
+			write_settings && apply_later
+			msg 'Saved. The Wi-Fi restarts now: devices reconnect in about 20 seconds.'
+		fi
+	fi
+	chk=; [ "$AP_ENABLE" = 1 ] && chk=checked
+	cat <<EOF
+<form method=post action=/wifi>
+<label class=row><input type=checkbox name=enable value=1 $chk> Access point on</label>
+<label>Network name (SSID) <input name=ssid value="$(esc "$AP_SSID")" maxlength=32 required></label>
+<label>Password (WPA2) <input name=psk type=password autocomplete=new-password minlength=8 maxlength=63
+ placeholder="unchanged"></label>
+<label>Channel <select name=channel>
+$(for c in 1 2 3 4 5 6 7 8 9 10 11 12 13; do
+	[ "$c" = "$AP_CHANNEL" ] && s=selected || s=
+	echo "<option $s>$c</option>"
+done)
+</select></label>
+<button>Save and apply</button></form>
+<p class=note>2.4 GHz, 802.11g, WPA2-PSK with AES done by the Wi-Fi chip.
+Devices get addresses in $LOCAL_NET.0/24 and use the router's ad-blocking DNS.
+The access point is off while the router itself uses Wi-Fi for internet.</p>
+EOF
+	foot
+}
+
+page_internet() {
+	head_ Internet internet
+	echo '<h1>Internet source</h1>'
+	if [ "$REQUEST_METHOD" = POST ]; then
+		ok=1
+		case "$FORM_uplink" in lan|wifi) ;; *) errmsg 'Pick a source.'; ok= ;; esac
+		if [ "$FORM_uplink" = lan ]; then
+			is_ip "$FORM_gw" || { errmsg 'Upstream router: an address like 192.168.1.1.'; ok=; }
+		else
+			is_ssid "$FORM_sta_ssid" || { errmsg 'Network name: 1 to 32 characters, no quotes.'; ok=; }
+			[ -z "$FORM_sta_psk" ] || is_psk "$FORM_sta_psk" ||
+			    { errmsg 'Password: 8 to 63 characters, no quotes, \, ` or $.'; ok=; }
+		fi
+		if [ -n "$ok" ]; then
+			UPLINK=$FORM_uplink
+			[ -n "$FORM_gw" ] && UPLINK_LAN_GW=$FORM_gw
+			if [ "$UPLINK" = wifi ]; then
+				[ "$FORM_sta_ssid" != "$UPLINK_STA_SSID" ] && [ -z "$FORM_sta_psk" ] && rm -f $D/sta.psk
+				UPLINK_STA_SSID=$FORM_sta_ssid
+				[ -n "$FORM_sta_psk" ] && ( umask 077; printf '%s\n' "$FORM_sta_psk" > $D/sta.psk )
+			fi
+			write_settings && apply_later
+			msg 'Saved. Switching now; this page may lose the connection for a moment.'
+		fi
+	fi
+	l=; w=; [ "$UPLINK" = wifi ] && w=checked || l=checked
+	cat <<EOF
+<form method=post action=/internet>
+<label class=row><input type=radio name=uplink value=lan $l> <span><b>Ethernet</b> &mdash;
+ an upstream router on one of the LAN ports</span></label>
+<label>Upstream router address <input name=gw value="$(esc "$UPLINK_LAN_GW")"></label>
+<label class=row><input type=radio name=uplink value=wifi $w> <span><b>Wi-Fi client</b> &mdash;
+ the router joins another Wi-Fi and shares it on the LAN ports</span></label>
+<label>Wi-Fi network to join <input name=sta_ssid value="$(esc "$UPLINK_STA_SSID")" list=scan maxlength=32></label>
+<label>Its password <input name=sta_psk type=password autocomplete=new-password
+ placeholder="$([ -s $D/sta.psk ] && echo unchanged || echo 'empty for an open network')"></label>
+<datalist id=scan>$( [ -f $R/scan ] && webui -e < $R/scan | sed 's/.*/<option value="&">/')</datalist>
+<button>Save and switch</button></form>
+<form method=post action=/scan><p>Look for Wi-Fi networks nearby (the access point pauses for a few seconds).</p>
+<button class=alt>Scan</button></form>
+EOF
+	if [ -f $R/scan ]; then
+		echo '<h2>Last scan</h2><pre>'; webui -e < $R/scan.full; echo '</pre>'
+	fi
+	foot
+}
+
+page_scan() {
+	if [ "$REQUEST_METHOD" = POST ]; then
+		ifconfig rtwe0 up 2>/dev/null
+		ifconfig rtwe0 scan > $R/scan.full 2>&1
+		awk 'NR>1 { s=substr($0, 1, 33); sub(/ +$/, "", s); if (s != "") print s }' \
+		    $R/scan.full | sort -u > $R/scan
+	fi
+	PAGE=internet REQUEST_METHOD=GET page_internet
+}
+
+page_adblock() {
+	head_ 'Ad blocking' adblock
+	echo '<h1>Ad blocking</h1>'
+	if [ "$REQUEST_METHOD" = POST ]; then
+		case "$FORM_action" in
+		toggle)
+			[ "$FORM_enable" = 1 ] && ADBLOCK=1 || ADBLOCK=0
+			write_settings && apply_later
+			msg 'Saved.' ;;
+		update)
+			( /mnt/etc/h108n/adblock-update >$R/adblock.log 2>&1 ) </dev/null >/dev/null 2>&1 &
+			msg 'Downloading the list in the background; this takes a few minutes.' ;;
+		esac
+	fi
+	n=$(sed -n 's/^# .*, \([0-9]*\) domains.*/\1/p' /mnt/etc/unbound/blocklist.conf 2>/dev/null)
+	z=$(grep -c '^local-zone' /mnt/etc/unbound/blocklist.conf 2>/dev/null)
+	chk=; [ "$ADBLOCK" = 1 ] && chk=checked
+	cat <<EOF
+<form method=post action=/adblock><input type=hidden name=action value=toggle>
+<label class=row><input type=checkbox name=enable value=1 $chk> Block ads, trackers and malware sites</label>
+<button>Save</button></form>
+<table><tr><th>List<td>StevenBlack unified hosts
+<tr><th>Domains<td>${n:-?} (${z:-?} zones after merging subdomains)
+<tr><th>List date<td>$(esc "$(date -r /mnt/etc/unbound/blocklist.conf 2>/dev/null)")</table>
+<form method=post action=/adblock><input type=hidden name=action value=update>
+<p>Download the newest list from github.com/StevenBlack/hosts.</p><button class=alt>Update now</button></form>
+EOF
+	[ -f $R/adblock.log ] && { echo '<h2>Last update</h2><pre>'; webui -e < $R/adblock.log; echo '</pre>'; }
+	foot
+}
+
+# LAN address.  /etc/h108n.conf also carries the USB boot hook, so only
+# the four address lines are replaced (the ramdisk's page rewrites it).
+page_network() {
+	C=/etc/h108n.conf
+	IPADDR=192.168.1.250 NETMASK=255.255.255.0 GATEWAY= HOSTNAME=
+	eval "$(grep -E '^(IPADDR|NETMASK|GATEWAY|HOSTNAME)=' $C 2>/dev/null)"
+	head_ 'LAN address' system
+	echo '<h1>LAN address</h1>'
+	if [ "$REQUEST_METHOD" = POST ]; then
+		ok=1
+		is_ip "$FORM_ipaddr" || { errmsg 'Bad address.'; ok=; }
+		is_ip "$FORM_netmask" || { errmsg 'Bad netmask.'; ok=; }
+		case "$FORM_hostname" in *[!A-Za-z0-9-]*) errmsg 'Host name: letters, digits, -.'; ok= ;; esac
+		if [ -n "$ok" ]; then
+			{ echo "IPADDR=$FORM_ipaddr"; echo "NETMASK=$FORM_netmask"
+			  echo "HOSTNAME=$FORM_hostname"
+			  grep -v -E '^(IPADDR|NETMASK|HOSTNAME)=' $C 2>/dev/null
+			} > $C.tmp && mv $C.tmp $C
+			saveconf >/dev/null 2>&1
+			[ -n "$FORM_hostname" ] && sysctl -qw kern.hostname="$FORM_hostname"
+			msg "Saved. New address: <a href=\"http://$FORM_ipaddr/\">http://$FORM_ipaddr/</a>"
+			( sleep 2; ifconfig rtsw0 inet "$FORM_ipaddr" netmask "$FORM_netmask" ) \
+			    </dev/null >/dev/null 2>&1 &
+			IPADDR=$FORM_ipaddr NETMASK=$FORM_netmask HOSTNAME=$FORM_hostname
+		fi
+	fi
+	cat <<EOF
+<form method=post action=/network>
+<label>Router address on the LAN <input name=ipaddr value="$(esc "$IPADDR")" required></label>
+<label>Netmask <input name=netmask value="$(esc "$NETMASK")" required></label>
+<label>Host name <input name=hostname value="$(esc "$HOSTNAME")" placeholder=h108n></label>
+<button>Save</button></form>
+<p class=note>The second address 192.168.2.250 always stays, as a way back in.
+The default route comes from the Internet page.</p>
+EOF
+	foot
+}
+
+page_system2() {
+	head_ System system
+	echo '<h1>System</h1>'
+	if [ "$REQUEST_METHOD" = POST ]; then
+		case "$FORM_action" in
+		reboot)	msg 'Rebooting; back in about a minute.'
+			( sleep 2; reboot ) </dev/null >/dev/null 2>&1 & ;;
+		apply)	apply_later; msg 'Restarting the network services.' ;;
+		esac
+	fi
+	cat <<EOF
+<table>
+<tr><th>System<td>$(esc "$(uname -sr) $(sysctl -n hw.model 2>/dev/null)")
+<tr><th>Kernel<td>$(esc "$(sysctl -n kern.version | head -n 1)")
+<tr><th>USB stick<td>$(esc "$(df -h /mnt | awk 'NR==2 {print $3 " used of " $2}')")
+</table>
+<h2>Services</h2><table>
+$(for p in hostapd wpa_supplicant dhcpd unbound dhcpcd sshd webui; do
+	if pgrep -x $p >/dev/null; then s='<b class=ok>running</b>'; else s='<span class=mute>stopped</span>'; fi
+	echo "<tr><th>$p<td>$s"
+done)
+</table>
+<form method=post action=/system2><input type=hidden name=action value=apply>
+<p>Restart the network services with the current settings.</p><button class=alt>Restart services</button></form>
+<form method=post action=/system2><input type=hidden name=action value=reboot>
+<p>Restart the whole router.</p><button class=danger onclick="return confirm('Reboot now?')">Reboot</button></form>
+<p class=note>More: <a href=/status>full status</a> &middot; <a href=/network>LAN address</a>
+&middot; <a href=/ssh>SSH keys</a> &middot; <a href=/system>save settings to flash</a></p>
+<h2>Recent events</h2><pre>$( [ -f $R/log ] && tail -n 20 $R/log | webui -e )</pre>
+EOF
+	foot
+}
+
+case "$PAGE" in
+''|dash)	page_dash ;;
+api)		page_api ;;
+clients)	page_clients ;;
+wifi)		page_wifi ;;
+internet)	page_internet ;;
+scan)		page_scan ;;
+adblock)	page_adblock ;;
+system2)	page_system2 ;;
+network)	page_network ;;
+*)		exec /var/www/ui.base ;;
+esac

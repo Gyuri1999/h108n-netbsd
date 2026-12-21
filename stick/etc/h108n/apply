@@ -1,0 +1,184 @@
+#!/mnt/bin/sh
+#
+# apply -- turn /mnt/etc/h108n/settings into a running router.
+#
+#   apply boot      first start (from /etc/h108n.conf at boot)
+#   apply           stop everything this script runs, regenerate, start
+#   apply status    print the state as shell variables (for the web UI)
+#
+# Runs from the USB stick with the stick's own sh (not the ramdisk's).
+
+D=/mnt/etc/h108n
+R=/tmp/h108n		# /tmp is an mfs (the ramdisk root has ~90 inodes)
+L=/tmp/dhcpd.leases
+PATH=/sbin:/usr/sbin:/bin:/usr/bin:/mnt/sbin:/mnt/usr/sbin:/mnt/bin:/mnt/usr/bin
+export PATH
+
+. $D/settings.default
+[ -f $D/settings ] && . $D/settings
+
+mkdir -p $R /tmp/hostapd
+log() { echo "h108n: $*"; echo "$(date '+%H:%M:%S') $*" >> $R/log; }
+
+devnodes() {
+	[ -e /dev/bpf ] || mknod /dev/bpf c 11 0
+	[ -e /dev/bpf0 ] || mknod /dev/bpf0 c 11 0	# dhcpd opens bpfN
+	[ -e /dev/npf ] || mknod /dev/npf c 198 0
+	ifconfig lo0 inet 127.0.0.1 up
+	[ -f /mnt/swapfile ] && swapctl -l 2>/dev/null | grep -q swapfile ||
+	    swapctl -a -p 1 /mnt/swapfile 2>/dev/null
+}
+
+stop_all() {
+	for p in dhcpd unbound hostapd wpa_supplicant dhcpcd; do
+		pkill -x $p 2>/dev/null
+	done
+	sleep 1
+	npfctl stop >/dev/null 2>&1
+	ifconfig rtwe0 down 2>/dev/null
+	ifconfig rtwe0 inet 0.0.0.0 delete 2>/dev/null
+	ifconfig rtwe0 -mediaopt hostap 2>/dev/null
+	ifconfig rtsw0 inet $LOCAL_NET.1 delete 2>/dev/null
+	ifconfig bridge0 destroy 2>/dev/null
+	route -q delete default >/dev/null 2>&1
+}
+
+# hostapd.conf: everything from the settings, the passphrase from ap.psk
+gen_hostapd() {
+	{
+		echo "interface=rtwe0"
+		echo "driver=bsd"
+		echo "ctrl_interface=/tmp/hostapd"
+		echo "ssid=$AP_SSID"
+		echo "hw_mode=g"
+		echo "channel=$AP_CHANNEL"
+		echo "wpa=2"
+		echo "wpa_key_mgmt=WPA-PSK"
+		echo "rsn_pairwise=CCMP"
+		printf 'wpa_passphrase=%s\n' "$(cat $D/ap.psk)"
+	} > $R/hostapd.conf
+	chmod 600 $R/hostapd.conf
+}
+
+gen_wpa() {
+	{
+		echo "ctrl_interface=/tmp/wpa_supplicant"
+		echo "network={"
+		printf '\tssid="%s"\n' "$UPLINK_STA_SSID"
+		if [ -s $D/sta.psk ]; then
+			printf '\tpsk="%s"\n' "$(cat $D/sta.psk)"
+		else
+			printf '\tkey_mgmt=NONE\n'
+		fi
+		echo "}"
+	} > $R/wpa_supplicant.conf
+	chmod 600 $R/wpa_supplicant.conf
+}
+
+# $1: interface the local network is on
+gen_dhcpd() {
+	cat > $R/dhcpd.conf <<EOT
+authoritative;
+default-lease-time 3600;
+max-lease-time 14400;
+subnet $LOCAL_NET.0 netmask 255.255.255.0 {
+	range $LOCAL_NET.$DHCP_FIRST $LOCAL_NET.$DHCP_LAST;
+	option routers $LOCAL_NET.1;
+	option domain-name-servers $LOCAL_NET.1;
+	option broadcast-address $LOCAL_NET.255;
+}
+EOT
+}
+
+# $1: interface toward the internet, $2: its address
+gen_npf() {
+	cat > $R/npf.conf <<EOT
+set bpf.jit off;
+map $1 dynamic $LOCAL_NET.0/24 -> $2
+group default {
+	pass stateful all
+}
+EOT
+}
+
+# $1: upstream DNS server.  Base config on the stick, with the forwarder,
+# the block list switched by ADBLOCK, statistics and a local control socket.
+gen_unbound() {
+	awk -v dns="$1" -v ab="$ADBLOCK" '
+	/^server:/ { print; print "\textended-statistics: yes"; next }
+	/forward-addr:/ { print "\tforward-addr: " dns; next }
+	/include:/ { if (ab != 1) printf "#"; print; next }
+	/pidfile:/ { print "\tpidfile: \"/tmp/unbound.pid\""; next }
+	{ print }
+	END {
+		print "remote-control:"
+		print "\tcontrol-enable: yes"
+		print "\tcontrol-interface: /tmp/unbound.ctl"
+		print "\tcontrol-use-cert: no"
+	}' /mnt/etc/unbound/unbound.conf > $R/unbound.conf
+}
+
+start_local() {	# $1 local interface, $2 uplink interface, $3 upstream DNS
+	sysctl -qw net.inet.ip.forwarding=1
+	a=$(ifconfig "$2" | awk '$1 == "inet" { sub(/\/.*/, "", $2); print $2; exit }')
+	# at boot the LAN address is not set yet: use the one it will get
+	if [ -z "$a" ] && [ "$2" = rtsw0 ]; then
+		a=$(sed -n 's/^IPADDR=//p' /etc/h108n.conf 2>/dev/null)
+		: ${a:=192.168.1.250}
+	fi
+	gen_npf "$2" "$a" && npfctl reload $R/npf.conf >/dev/null && npfctl start >/dev/null
+	gen_unbound "$3" && unbound -c $R/unbound.conf
+	gen_dhcpd && touch $L &&
+	    dhcpd -q -cf $R/dhcpd.conf -lf $L -pf /tmp/dhcpd.pid "$1"
+}
+
+start_lan_uplink() {
+	( for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+		route -q add default $UPLINK_LAN_GW >/dev/null 2>&1 && break
+		sleep 5
+	  done ) &
+	if [ "$AP_ENABLE" = 1 ] && [ -s $D/ap.psk ]; then
+		ifconfig rtwe0 mode 11g mediaopt hostap chan $AP_CHANNEL up
+		ifconfig rtwe0 inet $LOCAL_NET.1/24
+		gen_hostapd && hostapd -B $R/hostapd.conf >/dev/null
+		start_local rtwe0 rtsw0 $UPLINK_LAN_GW
+		log "internet from the LAN, Wi-Fi \"$AP_SSID\" on $LOCAL_NET.0/24"
+	else
+		log "internet from the LAN, Wi-Fi off"
+	fi
+}
+
+start_wifi_uplink() {
+	ifconfig rtwe0 mode 11g up
+	gen_wpa && wpa_supplicant -B -q -D bsd -i rtwe0 -c $R/wpa_supplicant.conf
+	dhcpcd -q -w -t 40 rtwe0 >/dev/null 2>&1	# address first: NAT needs it
+	ifconfig rtsw0 inet $LOCAL_NET.1/24 alias
+	dns=$(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf 2>/dev/null)
+	start_local rtsw0 rtwe0 "${dns:-9.9.9.9}"
+	log "internet from Wi-Fi \"$UPLINK_STA_SSID\", LAN clients on $LOCAL_NET.0/24"
+}
+
+status() {
+	echo "UPLINK=$UPLINK"
+	echo "AP_SSID='$AP_SSID'"
+	for p in hostapd wpa_supplicant dhcpd unbound dhcpcd; do
+		pgrep -x $p >/dev/null && echo "RUN_$p=1" || echo "RUN_$p=0"
+	done
+	route -n get default 2>/dev/null | awk '/gateway:/ {print "GATEWAY=" $2}'
+}
+
+# Old installs: the passphrase was only in /mnt/etc/hostapd.conf.
+if [ ! -f $D/ap.psk ] && [ -f /mnt/etc/hostapd.conf ]; then
+	sed -n 's/^wpa_passphrase=//p' /mnt/etc/hostapd.conf > $D/ap.psk
+	chmod 600 $D/ap.psk
+fi
+
+case "$1" in
+status)	status; exit 0 ;;
+boot)	devnodes; date +%s > $R/boot ;;
+*)	devnodes; stop_all ;;
+esac
+case "$UPLINK" in
+wifi)	start_wifi_uplink ;;
+*)	start_lan_uplink ;;
+esac
