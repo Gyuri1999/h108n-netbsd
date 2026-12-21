@@ -13,7 +13,8 @@
  * "hosts" counts the traffic of each device on the listed interfaces (the
  * LAN ports and the access point), with a bpf(4) listener per interface
  * that copies only the Ethernet and IPv4 headers.  rx is what the device
- * received, tx what it sent.  A frame counts for the device that sent it
+ * received, tx what it sent; only addresses in the interfaces' own IPv4
+ * networks count (not the management address's).  A frame counts for the device that sent it
  * only when it arrives (source MAC not ours), and for the device it goes
  * to only when the router sends it (source MAC ours), so traffic between
  * two local devices is not counted twice.
@@ -32,6 +33,7 @@
 #include <net/if.h>
 #include <net/if_dl.h>
 #include <net/bpf.h>
+#include <netinet/in.h>
 
 #include <err.h>
 #include <errno.h>
@@ -50,11 +52,14 @@
 #define MAXHOST	512
 #define SNAP	34		/* Ethernet 14 + IPv4 20 */
 #define PERIOD	2
+#define MGMT	0xc0a802fa	/* 192.168.2.250, the management address */
 
 struct lif {
 	char		name[IFNAMSIZ];
 	int		fd;
 	uint8_t		mac[6];
+	uint32_t	net[4], mask[4];	/* its IPv4 networks */
+	int		nnet;
 };
 
 struct host {
@@ -80,11 +85,17 @@ static struct bpf_insn prog[] = {
 	BPF_STMT(BPF_RET + BPF_K, 0),
 };
 
-/* private IPv4 the router hands out: 192.168.0.0/16 */
+/* an address in one of the networks of the listened interfaces */
 static int
 local(uint32_t ip)
 {
-	return (ip >> 16) == 0xc0a8;
+	int i, n;
+
+	for (i = 0; i < nif; i++)
+		for (n = 0; n < ifs[i].nnet; n++)
+			if ((ip & ifs[i].mask[n]) == ifs[i].net[n])
+				return 1;
+	return 0;
 }
 
 static struct host *
@@ -120,7 +131,25 @@ ourmacs(void)
 
 	if (getifaddrs(&ifa) == -1)
 		return;
+	for (i = 0; i < nif; i++)
+		ifs[i].nnet = 0;
 	for (a = ifa; a; a = a->ifa_next) {
+		if (a->ifa_addr != NULL && a->ifa_addr->sa_family == AF_INET &&
+		    a->ifa_netmask != NULL) {
+			struct sockaddr_in sin, msk;
+
+			memcpy(&sin, a->ifa_addr, sizeof(sin));
+			memcpy(&msk, a->ifa_netmask, sizeof(msk));
+			for (i = 0; i < nif; i++)
+				if (strcmp(a->ifa_name, ifs[i].name) == 0 &&
+				    ifs[i].nnet < 4 &&
+				    ntohl(sin.sin_addr.s_addr) != MGMT) {
+					ifs[i].mask[ifs[i].nnet] = ntohl(msk.sin_addr.s_addr);
+					ifs[i].net[ifs[i].nnet++] =
+					    ntohl(sin.sin_addr.s_addr) & ntohl(msk.sin_addr.s_addr);
+				}
+			continue;
+		}
 		if (a->ifa_addr == NULL || a->ifa_addr->sa_family != AF_LINK)
 			continue;
 		sdl = (struct sockaddr_dl *)a->ifa_addr;
