@@ -8,6 +8,7 @@
 #   apply dhcp      only rewrite dhcpd.conf (static addresses) and restart dhcpd
 #   apply dns       only restart the DNS server (block list changed)
 #   apply mqtt      only restart the MQTT broker (its settings changed)
+#   apply stat      start h108nstat (live statistics) if it is not running
 #
 # Runs from the USB stick with the stick's own sh (not the ramdisk's).
 
@@ -60,7 +61,7 @@ devnodes() {
 }
 
 stop_all() {
-	for p in dhcpd unbound hostapd wpa_supplicant mosquitto mosquitto_sub; do
+	for p in dhcpd unbound hostapd wpa_supplicant mosquitto mosquitto_sub h108nstat; do
 		pkill -x $p 2>/dev/null
 	done
 	rm -f $R/dns.log $R/dns.base	# unbound's counters start again too
@@ -245,6 +246,18 @@ start_webui() {
 	pgrep -f sbin/webui2 >/dev/null && return 0
 	pkill -x webui 2>/dev/null; sleep 1
 	/mnt/usr/pkg/sbin/webui2 || pgrep -x webui >/dev/null || webui
+}
+
+# Live statistics for the dashboard and traffic per device: h108nstat
+# (from the stick) listens on the local interfaces (the ones dhcpd serves)
+# and writes $R/stats every 2 s.  sched starts it again if it stops.
+start_stat() {
+	[ -x /mnt/usr/pkg/sbin/h108nstat ] || return 0
+	pgrep -x h108nstat >/dev/null && return 0
+	i=$(cat $R/dhcp.if 2>/dev/null)
+	[ -n "$i" ] || return 0
+	# shellcheck disable=SC2086
+	/mnt/usr/pkg/sbin/h108nstat -o $R/stats $i
 }
 
 # history sampler for the web interface (one copy)
@@ -481,6 +494,7 @@ dhcp)	pkill -x dhcpd 2>/dev/null; sleep 1
 mqtt)	start_mqtt; exit 0 ;;
 files)	start_files; exit 0 ;;
 webui)	start_webui; exit 0 ;;
+stat)	start_stat; exit 0 ;;
 filesauth) files_auth; exit 0 ;;
 nat|npf) # nat: the uplink's address changed (DHCP), NAT to the new one;
 	# npf: reload the rules anyway (port forwards changed)
@@ -519,3 +533,4 @@ port)	start_port_uplink ;;
 esac
 start_mqtt	# after the uplink: the broker may be on the other side
 start_files
+start_stat

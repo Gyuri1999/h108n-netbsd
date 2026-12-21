@@ -9,7 +9,8 @@
 #   REPO     this repository (stick-src/), default: the script's parent
 #
 # Programs: mosquitto (MQTT broker) and mosquitto_pub/_sub, no TLS;
-# webui2 (the web interface with streaming uploads).
+# webui2 (the web interface with streaming uploads); h108nstat (live
+# statistics and traffic per device for the dashboard).
 # Every binary is checked for lwl/lwr/swl/swr (the Lexra lacks them).
 
 set -eu
@@ -45,6 +46,9 @@ cp client/mosquitto_pub client/mosquitto_sub "$OUT/root/usr/pkg/bin/"
 
 echo ">>> webui2 (stick-src/webui2: the web interface with fast uploads)"
 "$CC" $FLAGS -static -o "$OUT/root/usr/pkg/sbin/webui2" "$REPO/stick-src/webui2/webui2.c" -lcrypt
+
+echo ">>> h108nstat (stick-src/h108nstat: live statistics and traffic per device)"
+"$CC" $FLAGS -static -o "$OUT/root/usr/pkg/sbin/h108nstat" "$REPO/stick-src/h108nstat/h108nstat.c"
 
 echo ">>> checking for instructions the Lexra lacks"
 bad=0
