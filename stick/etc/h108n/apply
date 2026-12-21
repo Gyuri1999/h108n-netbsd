@@ -241,6 +241,9 @@ gen_npf() {
 	for n in $DHCP_NETS; do
 		echo "map $1 dynamic $n.0/24 -> $2"
 	done
+	# port forwarding (etc/h108n/forwards: "proto ext-port ip int-port name")
+	[ -n "$2" ] && [ -f $D/forwards ] && awk -v i="$1" -v a="$2" '$1 ~ /^(tcp|udp)$/ && NF >= 4 {
+		printf "map %s dynamic proto %s %s port %s <- %s port %s\n", i, $1, $3, $4, a, $2 }' $D/forwards
 	# state tracking only on the uplink: forwarded packets were inspected
 	# on both interfaces (npf is ~7% of the CPU at full speed).
 	# <blocked>: devices whose internet is paused (etc/h108n/sched); they
@@ -443,15 +446,18 @@ dhcp)	pkill -x dhcpd 2>/dev/null; sleep 1
 	[ -n "$i" ] && start_dhcpd "$i"
 	exit 0 ;;
 mqtt)	start_mqtt; exit 0 ;;
-nat)	# the uplink's address changed (DHCP): NAT to the new one
+nat|npf) # nat: the uplink's address changed (DHCP), NAT to the new one;
+	# npf: reload the rules anyway (port forwards changed)
+	m=$1
 	set -- $(cat $R/uplink 2>/dev/null)
 	[ -n "$1" ] || exit 0
 	a=$(uplink_addr $1)
-	[ -n "$a" ] && [ "$a" != "$2" ] || exit 0
+	[ -n "$a" ] || exit 0
+	[ "$a" != "$2" ] || [ $m = npf ] || exit 0
 	DHCP_NETS=$(cat $R/dhcp.nets 2>/dev/null || echo $LOCAL_NET)
 	echo "$1 $a" > $R/uplink
 	gen_npf $1 $a && npfctl reload $R/npf.conf >/dev/null && $D/sched now
-	log "internet address now $a: NAT updated"
+	[ $m = nat ] && log "internet address now $a: NAT updated"
 	exit 0 ;;
 names)	# new DHCP names: add them to the running DNS server
 	if gen_localnames; then
