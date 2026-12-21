@@ -123,6 +123,19 @@ start_collect() {
 	$D/collect </dev/null >/dev/null 2>&1 &
 }
 
+# the router has no clock battery: set the time once the internet is up
+set_clock() {
+	( for i in 1 2 3 4 5 6 7 8 9 10; do
+		sleep 15
+		t0=$(date +%s)
+		if ntpdate -b -s pool.ntp.org >/dev/null 2>&1; then
+			# keep the uptime right: move the boot time by the same step
+			echo $(( $(cat $R/boot) + $(date +%s) - t0 )) > $R/boot
+			log "clock set from pool.ntp.org"; break
+		fi
+	  done ) </dev/null >/dev/null 2>&1 &
+}
+
 # $1: interface toward the internet, $2: its address
 gen_npf() {
 	cat > $R/npf.conf <<EOT
@@ -242,7 +255,7 @@ dhcp)	pkill -x dhcpd 2>/dev/null; sleep 1
 	i=$(cat $R/dhcp.if 2>/dev/null)
 	[ -n "$i" ] && start_dhcpd "$i"
 	exit 0 ;;
-boot)	devnodes; date +%s > $R/boot ;;
+boot)	devnodes; date +%s > $R/boot; set_clock ;;
 *)	devnodes; stop_all ;;
 esac
 start_collect
