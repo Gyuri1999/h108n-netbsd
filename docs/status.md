@@ -12,6 +12,17 @@
 - A loop of 150 iterations that each started two programs (300 process
   creations) ran to completion without a fault.
 - `reboot` shuts down cleanly and resets the board through the watchdog.
+- USB Wi-Fi: the TP-Link Archer T3U Plus (RTL8822BU, 2357:0138) works
+  with `rtwu(4)`, a port of the Linux rtw88 8822B code (branch
+  `h108n-rtwu` of the NetBSD fork; firmware built in). Tested on
+  2026-12-21 through a powered USB hub next to the stick: it attaches,
+  scans 2.4 and 5 GHz, joins a WPA2 network on 5 GHz (802.11a, 54M;
+  net80211 here has no 802.11n/ac) with CCMP in hardware, and is the
+  internet uplink while the built-in radio runs the access point.
+  Router-local download ~14 Mbit/s; a phone on the access point got
+  8 down / 6 up. Both are limited by the CPU (85-99 % system time).
+  Software CCMP gave ~6 Mbit/s at 100 % CPU, so `hw.rtwu0.hwcrypt`
+  defaults to 1.
 
 ## Open problems
 
