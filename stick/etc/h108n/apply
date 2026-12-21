@@ -163,9 +163,14 @@ gen_npf() {
 	for n in $DHCP_NETS; do
 		echo "map $1 dynamic $n.0/24 -> $2"
 	done
+	# state tracking only on the uplink: forwarded packets were inspected
+	# on both interfaces (npf is ~7% of the CPU at full speed)
 	cat <<EOT
-group default {
+group "uplink" on $1 {
 	pass stateful all
+}
+group default {
+	pass all
 }
 EOT
 	} > $R/npf.conf
