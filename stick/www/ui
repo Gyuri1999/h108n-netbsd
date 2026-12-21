@@ -74,7 +74,7 @@ write_settings() {
 	{
 		echo "# written by the web interface"
 		for v in UPLINK UPLINK_LAN_GW UPLINK_PORT UPLINK_STA_SSID UPLINK_STA_DEV AP_ENABLE AP_SSID \
-		    AP_CHANNEL AP_SCHED AP_OFF AP_ON LOCAL_NET DHCP_FIRST DHCP_LAST ADBLOCK ADBLOCK_LIST \
+		    AP_CHANNEL AP_HIDDEN AP_ISOLATE AP_SCHED AP_OFF AP_ON LOCAL_NET DHCP_FIRST DHCP_LAST ADBLOCK ADBLOCK_LIST \
 	    MQTT MQTT_MODE MQTT_HOST MQTT_PORT MQTT_USER MQTT_HA MQTT_ID \
 	    DNS_UPSTREAM DNS_CUSTOM DNS_TLS LAN_DOMAIN; do
 			eval "printf '%s=%s\n' $v \"'\$$v'\""
@@ -174,7 +174,37 @@ EOF
 page_wifi() {
 	head_ Wi-Fi wifi
 	echo '<h1>Wi-Fi access point</h1>'
-	if [ "$REQUEST_METHOD" = POST ] && [ "$FORM_action" = sched ]; then
+	if [ "$REQUEST_METHOD" = POST ] && { [ "$FORM_action" = deny ] || [ "$FORM_action" = allow ]; }; then
+		mac=$(printf '%s' "$FORM_mac" | tr 'A-F-' 'a-f:')
+		if is_mac "$mac"; then
+			touch $D/ap.deny
+			{ grep -v -x -F -e "$mac" $D/ap.deny; [ "$FORM_action" = deny ] && echo "$mac"; } > $D/ap.deny.tmp
+			mv $D/ap.deny.tmp $D/ap.deny
+			apply_later
+			[ "$FORM_action" = deny ] && msg "Blocked <code>$mac</code>: it cannot join the Wi-Fi any more. The Wi-Fi restarts now." ||
+			    msg "<code>$mac</code> may join again. The Wi-Fi restarts now."
+		fi
+	elif [ "$REQUEST_METHOD" = POST ] && [ "$FORM_action" = autochan ]; then
+		# the least crowded of 1, 6, 11: networks within 4 channels count,
+		# stronger ones more; from a fresh scan by the USB adapter if there is one
+		if ifconfig rtwu0 >/dev/null 2>&1; then
+			{ ifconfig rtwu0 list scan; sleep 2; ifconfig rtwu0 list scan; } > $R/scan.raw 2>&1
+		fi
+		best=$(awk 'match($0, /[0-9a-f][0-9a-f](:[0-9a-f][0-9a-f]){5}/) {
+			split(substr($0, RSTART), f, " "); ch = f[2] + 0; sn = f[4]; sub(/:.*/, "", sn)
+			if (ch < 1 || ch > 14 || seen[substr($0, RSTART, 17)]++) next
+			w = sn > 100 ? (sn - 140) / 10 : sn / 20; if (w < 1) w = 1
+			for (c = 1; c <= 11; c += 5) { d = ch - c; if (d < 0) d = -d; if (d < 5) load[c] += w * (5 - d) / 5 }
+		} END { b = 1; for (c = 6; c <= 11; c += 5) if (load[c] + 0 < load[b] + 0) b = c
+			printf "%d %.0f %.0f %.0f", b, load[1], load[6], load[11] }' $R/scan.raw 2>/dev/null)
+		set -- $best
+		if [ -n "$1" ]; then
+			AP_CHANNEL=$1; write_settings && apply_later
+			msg "Channel <b>$1</b> is the quietest (load: 1 &rarr; $2, 6 &rarr; $3, 11 &rarr; $4). The Wi-Fi restarts on it now."
+		else
+			errmsg 'No scan yet: press Scan again on the Internet page first.'
+		fi
+	elif [ "$REQUEST_METHOD" = POST ] && [ "$FORM_action" = sched ]; then
 		if is_hhmm "$FORM_off" && is_hhmm "$FORM_on" && [ "$FORM_off" != "$FORM_on" ]; then
 			[ "$FORM_sched" = 1 ] && AP_SCHED=1 || AP_SCHED=0
 			AP_OFF=$FORM_off AP_ON=$FORM_on
@@ -193,6 +223,8 @@ page_wifi() {
 		if [ -n "$ok" ]; then
 			AP_SSID=$FORM_ssid AP_CHANNEL=$FORM_channel
 			[ "$FORM_enable" = 1 ] && AP_ENABLE=1 || AP_ENABLE=0
+			[ "$FORM_hidden" = 1 ] && AP_HIDDEN=1 || AP_HIDDEN=0
+			[ "$FORM_isolate" = 1 ] && AP_ISOLATE=1 || AP_ISOLATE=0
 			if [ -n "$FORM_psk" ]; then
 				( umask 077; printf '%s\n' "$FORM_psk" > $D/ap.psk )
 			fi
@@ -213,7 +245,21 @@ $(for c in 1 2 3 4 5 6 7 8 9 10 11 12 13; do
 	echo "<option $s>$c</option>"
 done)
 </select></label>
+<label class=row><input type=checkbox name=hidden value=1 $([ "$AP_HIDDEN" = 1 ] && echo checked)> Hidden network (devices must type the name)</label>
+<label class=row><input type=checkbox name=isolate value=1 $([ "$AP_ISOLATE" = 1 ] && echo checked)> Isolate devices: they reach the internet but not each other (good for guests)</label>
 <button>Save and apply</button></form>
+<form method=post action=/wifi class=inline><input type=hidden name=action value=autochan>
+<button class=alt>Pick the quietest channel</button></form>
+<h2>Connected now</h2><table><tr><th>Device<th>
+$(own=$(ifconfig rtwe0 | awk '/address:/ {print $2}')
+  wlanctl rtwe0 2>/dev/null | awk -v own="$own" '/^rtwe0: mac/ {m = $3} /assoc-id/ && $2 != 0 && m != own {print m}' |
+  while read m; do
+	n=$(awk -v m="$m" '/^lease/ {mm=""} /hardware ethernet/ {mm=$3; sub(/;/,"",mm)} /client-hostname/ {n=$2; gsub(/[";]/,"",n); if (mm == m) last=n} END {print last}' /tmp/dhcpd.leases 2>/dev/null)
+	echo "<tr><td>$(esc "${n:-?}") <code class=mute>$m</code><td><form class=inline method=post action=/wifi><input type=hidden name=action value=deny><input type=hidden name=mac value=$m><button class=danger onclick=\"return confirm('Block this device from the Wi-Fi?')\">Block</button></form>"
+  done)
+</table>
+$( [ -s $D/ap.deny ] && { echo '<h2>Blocked from the Wi-Fi</h2><table>'; webui -e < $D/ap.deny | while read m; do
+	echo "<tr><td><code>$m</code><td><form class=inline method=post action=/wifi><input type=hidden name=action value=allow><input type=hidden name=mac value=$m><button class=alt>Allow again</button></form>"; done; echo '</table>'; })
 <h2>Schedule $( [ -f $R/ap.sleep ] && echo "<em class=err>off now (schedule)</em>")</h2>
 <form method=post action=/wifi><input type=hidden name=action value=sched>
 <label class=row><input type=checkbox name=sched value=1 $([ "$AP_SCHED" = 1 ] && echo checked)> Turn the Wi-Fi off every day</label>
@@ -815,7 +861,7 @@ restore() {
 	ls $T | grep -q . || { errmsg 'No settings found in that text.'; return; }
 	bad=
 	if [ -f $T/settings ]; then
-		grep -v -E "^(#.*|(UPLINK|UPLINK_LAN_GW|UPLINK_PORT|UPLINK_STA_SSID|UPLINK_STA_DEV|AP_ENABLE|AP_SSID|AP_CHANNEL|AP_SCHED|AP_OFF|AP_ON|LOCAL_NET|DHCP_FIRST|DHCP_LAST|ADBLOCK|ADBLOCK_LIST|MQTT|MQTT_MODE|MQTT_HOST|MQTT_PORT|MQTT_USER|MQTT_HA|MQTT_ID|DNS_UPSTREAM|DNS_CUSTOM|DNS_TLS|LAN_DOMAIN)='[^'\\\\\`\$]*')$" \
+		grep -v -E "^(#.*|(UPLINK|UPLINK_LAN_GW|UPLINK_PORT|UPLINK_STA_SSID|UPLINK_STA_DEV|AP_ENABLE|AP_SSID|AP_CHANNEL|AP_HIDDEN|AP_ISOLATE|AP_SCHED|AP_OFF|AP_ON|LOCAL_NET|DHCP_FIRST|DHCP_LAST|ADBLOCK|ADBLOCK_LIST|MQTT|MQTT_MODE|MQTT_HOST|MQTT_PORT|MQTT_USER|MQTT_HA|MQTT_ID|DNS_UPSTREAM|DNS_CUSTOM|DNS_TLS|LAN_DOMAIN)='[^'\\\\\`\$]*')$" \
 		    $T/settings | grep -q . && bad="$bad settings"
 	fi
 	[ -f $T/static ] && awk '$1 !~ /^([0-9a-f][0-9a-f]:){5}[0-9a-f][0-9a-f]$/ || $2 !~ /^[0-9.]+$/ || $3 !~ /^[A-Za-z0-9-]*$/ || NF > 3 {b = 1} END {exit !b}' $T/static && bad="$bad static"

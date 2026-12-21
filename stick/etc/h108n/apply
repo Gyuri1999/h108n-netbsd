@@ -89,9 +89,21 @@ gen_hostapd() {
 		echo "wpa=2"
 		echo "wpa_key_mgmt=WPA-PSK"
 		echo "rsn_pairwise=CCMP"
+		[ "$AP_HIDDEN" = 1 ] && echo "ignore_broadcast_ssid=1"
+		# blocked devices (etc/h108n/ap.deny: one MAC per line)
+		if [ -s $D/ap.deny ]; then
+			echo "macaddr_acl=0"
+			echo "deny_mac_file=$D/ap.deny"
+		fi
 		printf 'wpa_passphrase=%s\n' "$(cat $D/ap.psk)"
 	} > $R/hostapd.conf
 	chmod 600 $R/hostapd.conf
+	# client isolation: net80211 stops relaying between stations
+	if [ "$AP_ISOLATE" = 1 ]; then
+		ifconfig rtwe0 -apbridge
+	else
+		ifconfig rtwe0 apbridge
+	fi
 }
 
 gen_wpa() {
