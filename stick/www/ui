@@ -255,20 +255,37 @@ page_internet() {
 <form method=post action=/scan><p>Look for Wi-Fi networks nearby (the access point pauses for a few seconds).</p>
 <button class=alt>Scan</button></form>
 EOF
-	if [ -f $R/scan ]; then
-		echo '<h2>Last scan</h2><pre>'; webui -e < $R/scan.full; echo '</pre>'
+	if [ -s $R/scan.tab ]; then
+		echo '<h2>Networks found</h2><table><tr><th>Name<th>Channel<th>Signal'
+		webui -e < $R/scan.tab | awk -F'\t' '{ printf "<tr><td>%s<td>%s<td>%s\n", $3, $2, $1 }'
+		echo '</table><p class=note>Signal is the radio'"'"'s raw strength value: higher is better.</p>'
+	elif [ -f $R/scan.raw ]; then
+		echo '<p class="note err">No networks found. Try the scan again.</p>'
 	fi
 	foot
 }
 
+# net80211 scans only in station mode: stop the access point for a few
+# seconds, scan twice (channels are swept per request), put it back.
 page_scan() {
 	if [ "$REQUEST_METHOD" = POST ]; then
-		ifconfig rtwe0 up 2>/dev/null
-		ifconfig rtwe0 scan > $R/scan.full 2>&1
-		awk 'NR>1 { s=substr($0, 1, 33); sub(/ +$/, "", s); if (s != "") print s }' \
-		    $R/scan.full | sort -u > $R/scan
+		pkill -x hostapd 2>/dev/null; sleep 1
+		ifconfig rtwe0 down; ifconfig rtwe0 -mediaopt hostap; ifconfig rtwe0 -chan; ifconfig rtwe0 up
+		sleep 2
+		{ ifconfig rtwe0 list scan; sleep 1; ifconfig rtwe0 list scan; } > $R/scan.raw 2>&1
+		# SSID is whatever comes before the BSSID column
+		awk 'match($0, /[0-9a-f][0-9a-f](:[0-9a-f][0-9a-f]){5}/) {
+			s = substr($0, 1, RSTART - 1); sub(/ +$/, "", s)
+			rest = substr($0, RSTART); split(rest, f, " ")
+			sn = f[4]; sub(/:.*/, "", sn)
+			if (s != "" && (!(s in best) || sn + 0 > best[s] + 0)) { best[s] = sn; ch[s] = f[2] }
+		}
+		END { for (s in best) printf "%s\t%s\t%s\n", best[s], ch[s], s }' $R/scan.raw |
+		    sort -rn > $R/scan.tab
+		cut -f3 $R/scan.tab > $R/scan
+		[ "$UPLINK" = wifi ] || $D/apply >/dev/null 2>&1 </dev/null &
 	fi
-	PAGE=internet REQUEST_METHOD=GET page_internet
+	REQUEST_METHOD=GET page_internet
 }
 
 page_adblock() {
