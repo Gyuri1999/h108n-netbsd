@@ -1349,7 +1349,7 @@ $( [ "$FILES" = 1 ] || echo "<p class=note>File sharing is off: turn it on below
 <label class=row><input type=checkbox name=public value=1 $([ "$FILES_PUBLIC" = 1 ] && echo checked)> Without a password (anyone on the networks can read)</label>
 <button class=alt>Save</button></form>
 <p class=note>Downloads come from <code>http://<span class=host></span>:8080/</code> (user <code>admin</code>, the
-password of this page). Uploads go through this page at about 20&ndash;40 KB/s: fine for documents and photos, slow for films.</p>
+password of this page).</p>
 EOF
 	cat <<'EOF'
 <script>
@@ -1373,8 +1373,18 @@ async function ls(d){dir=d;let j;try{j=JSON.parse(await api({action:'ls',dir:d})
    return `<tr><td>${icon(n,isd)} ${a}<td>${isd?'':size(sz)}<td>${when(t)}<td><button class=x title=Delete onclick="del(${E(JSON.stringify(n))},${isd})">🗑</button>`}).join(''):'<tr><td colspan=4 class=mute>empty folder')}
 async function mk(){const n=prompt('Folder name');if(!n)return;const r=await api({action:'mkdir',dir,name:n});if(r.trim()!='ok')alert(r);ls(dir)}
 async function del(n,isd){if(!confirm('Delete '+n+(isd?' and everything in it':'')+'?'))return;await api({action:'rm',dir,name:n});ls(dir)}
+// one request per file (webui2 on the stick); the memory disk's webui only
+// takes 16 KB bodies, so with it the file goes in 9 KB pieces
+function up1(f){return new Promise(ok=>{const x=new XMLHttpRequest();x.open('POST','/upload');
+ x.setRequestHeader('X-Dir',encodeURIComponent(dir));x.setRequestHeader('X-Name',encodeURIComponent(f.name));
+ x.upload.onprogress=e=>{if(e.lengthComputable)$('prog').textContent=f.name+' '+Math.round(100*e.loaded/e.total)+'%  ('+size(e.loaded)+' of '+size(e.total)+')'};
+ x.onload=()=>ok(x.status==200&&x.responseText.includes('<p>ok')?'ok':x.status==200?'old':x.responseText.replace(/<[^>]+>/g,' ').trim());
+ x.onerror=()=>ok('network error');x.send(f)})}
 async function up(files){const CH=9000;
- for(const f of files){const last=Math.max(0,Math.ceil(f.size/CH)-1);
+ for(const f of files){const t0=Date.now();const r=await up1(f);
+  if(r=='ok'){$('prog').textContent=f.name+': '+size(f.size/Math.max(1,(Date.now()-t0)/1000))+'/s';continue}
+  if(r!='old'){alert(f.name+': '+r);continue}
+  const last=Math.max(0,Math.ceil(f.size/CH)-1);
   for(let i=0;i<=last;i++){const buf=new Uint8Array(await f.slice(i*CH,(i+1)*CH).arrayBuffer());let s='';for(const b of buf)s+=String.fromCharCode(b);
    const b=new URLSearchParams({dir,name:f.name,idx:i,last,data:btoa(s)});
    const r=(await(await fetch('/files-up',{method:'POST',body:b})).text()).trim();

@@ -61,6 +61,11 @@ fi
 # ---- the uplink's address may change (DHCP): keep NAT on it
 [ -f $R/uplink ] && $D/apply nat >/dev/null 2>&1
 
+# ---- the web interface must be there (webui2 from the stick)
+if [ -x /mnt/usr/pkg/sbin/webui2 ] && ! pgrep -f sbin/webui2 >/dev/null; then
+	$D/apply webui >/dev/null 2>&1
+fi
+
 # ---- daily restart ---------------------------------------------------
 if [ "$REBOOT_SCHED" = 1 ] && [ "$(date +%H:%M)" = "$REBOOT_AT" ] &&
     [ $(( $(date +%s) - $(cat $R/boot 2>/dev/null || echo 0) )) -gt 3600 ]; then

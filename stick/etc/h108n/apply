@@ -237,6 +237,16 @@ start_files() {
 	/mnt/usr/libexec/httpd -b -X -I 8080 -P $R/httpd.pid $SHARE
 }
 
+# The web interface from the stick (webui2: fast uploads) instead of the
+# memory disk's webui.  At boot it starts before the memory disk's, which
+# then finds port 80 taken; sched restarts it if it ever stops.
+start_webui() {
+	[ -x /mnt/usr/pkg/sbin/webui2 ] || return 0
+	pgrep -f sbin/webui2 >/dev/null && return 0
+	pkill -x webui 2>/dev/null; sleep 1
+	/mnt/usr/pkg/sbin/webui2 || pgrep -x webui >/dev/null || webui
+}
+
 # history sampler for the web interface (one copy)
 start_collect() {
 	pid=$(cat $R/collect.pid 2>/dev/null)
@@ -470,6 +480,7 @@ dhcp)	pkill -x dhcpd 2>/dev/null; sleep 1
 	exit 0 ;;
 mqtt)	start_mqtt; exit 0 ;;
 files)	start_files; exit 0 ;;
+webui)	start_webui; exit 0 ;;
 filesauth) files_auth; exit 0 ;;
 nat|npf) # nat: the uplink's address changed (DHCP), NAT to the new one;
 	# npf: reload the rules anyway (port forwards changed)
@@ -497,7 +508,7 @@ dns)	pkill -x unbound 2>/dev/null
 	gen_unbound "$(cat $R/dns.fwd 2>/dev/null || echo 9.9.9.9)" &&
 	    unbound -c $R/unbound.conf
 	exit 0 ;;
-boot)	devnodes; date +%s > $R/boot; set_clock ;;
+boot)	devnodes; date +%s > $R/boot; set_clock; start_webui ;;
 *)	devnodes; stop_all ;;
 esac
 start_collect
