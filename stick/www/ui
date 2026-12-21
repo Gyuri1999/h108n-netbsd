@@ -759,6 +759,10 @@ page_clients() {
 			fi ;;
 		esac
 	fi
+	new=$(awk -v t=$(( $(date +%s) - 86400 )) '$2 > t {print $1, $3}' $D/known 2>/dev/null)
+	if [ -n "$new" ]; then
+		echo "<p class='note ok'>New in the last 24 hours: $(echo "$new" | webui -e | awk '{printf "%s<b>%s</b> <code>%s</code>", (NR > 1 ? ", " : ""), $2, $1}')</p>"
+	fi
 	echo '<h2>Addresses handed out (DHCP)</h2>'
 	echo '<table><tr><th>Name<th>Address<th>Hardware address<th>Lease ends<th>'
 	awk -v sf=$S '

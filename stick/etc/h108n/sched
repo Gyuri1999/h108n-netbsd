@@ -58,6 +58,9 @@ if [ -f $R/ap.on ]; then
 	fi
 fi
 
+# ---- the uplink's address may change (DHCP): keep NAT on it
+[ -f $R/uplink ] && $D/apply nat >/dev/null 2>&1
+
 # ---- daily restart ---------------------------------------------------
 if [ "$REBOOT_SCHED" = 1 ] && [ "$(date +%H:%M)" = "$REBOOT_AT" ] &&
     [ $(( $(date +%s) - $(cat $R/boot 2>/dev/null || echo 0) )) -gt 3600 ]; then
@@ -67,6 +70,32 @@ fi
 
 # ---- names of DHCP clients for the DNS (name.lan) ----------------------
 [ /tmp/dhcpd.leases -nt $R/local.conf ] && $D/apply names >/dev/null 2>&1
+
+# ---- new devices -------------------------------------------------------
+# etc/h108n/known: "mac first-seen-time name" of every device seen; one not
+# in it is logged and, with Home Assistant on, published (h108n/ID/new_device)
+K=$D/known
+seen=$( { awk '/^lease/ {m=""; n=""} /hardware ethernet/ {m=$3; sub(/;/,"",m)}
+	    /client-hostname/ {n=$2; gsub(/[";]/,"",n)} /binding state active/ {a=1}
+	    /^}/ {if (m != "" && a) print m, (n == "" ? "?" : n); a=0}' /tmp/dhcpd.leases 2>/dev/null
+	  own=$(ifconfig rtwe0 2>/dev/null | awk '/address:/ {print $2}')
+	  wlanctl rtwe0 2>/dev/null | awk -v own="$own" '/^rtwe0: mac/ {m=$3} /assoc-id/ && $2 != 0 && m != own {print m, "?"}'
+	} | awk '!s[$1]++')
+if [ -n "$seen" ]; then
+	[ -f $K ] || { echo "$seen" | awk -v t=$(date +%s) '{print $1, t, $2}' > $K; seen=; }	# first run: learn
+	echo "$seen" | while read mac name; do
+		[ -n "$mac" ] || continue
+		grep -q "^$mac " $K && continue
+		echo "$mac $(date +%s) $name" >> $K
+		ip=$(awk -v m="$mac" '/^lease/ {ip=$2} /hardware ethernet/ {x=$3; sub(/;/,"",x); if (x == m) last=ip} END {print last}' /tmp/dhcpd.leases 2>/dev/null)
+		log "new device: $name $mac ${ip:-}"
+		if [ "$MQTT" = 1 ] && [ "$MQTT_HA" = 1 ]; then
+			. $D/mqtt.sh
+			mq mosquitto_pub -r -t "h108n/$MQ_ID/new_device" \
+			    -m "{\"name\":\"$name\",\"mac\":\"$mac\",\"ip\":\"$ip\",\"time\":$(date +%s)}" >/dev/null 2>&1
+		fi
+	done
+fi
 
 # ---- devices ---------------------------------------------------------
 want=

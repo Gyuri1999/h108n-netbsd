@@ -54,12 +54,13 @@ discovery)
 	cfg binary_sensor internet "\"name\":\"Internet\",\"stat_t\":\"$B/state\",\"val_tpl\":\"{{ value_json.internet }}\",\"dev_cla\":\"connectivity\""
 	cfg switch wifi "\"name\":\"Wi-Fi\",\"stat_t\":\"$B/state\",\"val_tpl\":\"{{ value_json.wifi }}\",\"cmd_t\":\"$B/set/wifi\",\"ic\":\"mdi:wifi\""
 	cfg switch adblock "\"name\":\"Ad blocking\",\"stat_t\":\"$B/state\",\"val_tpl\":\"{{ value_json.adblock }}\",\"cmd_t\":\"$B/set/adblock\",\"ic\":\"mdi:shield\""
+	cfg sensor new_device "\"name\":\"New device\",\"stat_t\":\"$B/new_device\",\"val_tpl\":\"{{ value_json.name }} ({{ value_json.mac }})\",\"json_attr_t\":\"$B/new_device\",\"ic\":\"mdi:devices\""
 	cfg button reboot "\"name\":\"Reboot\",\"cmd_t\":\"$B/set/reboot\",\"dev_cla\":\"restart\""
 	cfg button restart "\"name\":\"Restart network\",\"cmd_t\":\"$B/set/restart\",\"ic\":\"mdi:restart\""
 	;;
 remove)
 	for c in sensor/cpu sensor/mem sensor/down sensor/up sensor/wifi_clients sensor/leases sensor/dns \
-	    sensor/ads sensor/uptime binary_sensor/internet switch/wifi switch/adblock button/reboot button/restart; do
+	    sensor/ads sensor/uptime sensor/new_device binary_sensor/internet switch/wifi switch/adblock button/reboot button/restart; do
 		mq mosquitto_pub -r -t "homeassistant/${c%/*}/${MQ_ID}_${c#*/}/config" -n
 	done
 	mq mosquitto_pub -r -t "$B/status" -m offline

@@ -319,12 +319,17 @@ gen_unbound() {
 	}' /mnt/etc/unbound/unbound.conf > $R/unbound.conf
 }
 
+# the uplink's IPv4 address, not a 169.254 one
+uplink_addr() {
+	ifconfig "$1" 2>/dev/null | awk '$1 == "inet" && $2 !~ /^169\.254\./ { sub(/\/.*/, "", $2); print $2; exit }'
+}
+
 start_local() {	# $1 local interface(s), $2 uplink interface, $3 upstream DNS
 	sysctl -qw net.inet.ip.forwarding=1
 	# the uplink's address (dhcpcd may still be at it: NAT needs it)
 	i=0
 	while :; do
-		a=$(ifconfig "$2" | awk '$1 == "inet" { sub(/\/.*/, "", $2); print $2; exit }')
+		a=$(uplink_addr "$2")
 		[ -n "$a" ] || [ "$2" = rtsw0 ] || [ $i -ge 30 ] && break
 		sleep 1; i=$((i + 1))
 	done
@@ -333,6 +338,7 @@ start_local() {	# $1 local interface(s), $2 uplink interface, $3 upstream DNS
 		a=$(sed -n 's/^IPADDR=//p' /etc/h108n.conf 2>/dev/null)
 		: ${a:=192.168.1.250}
 	fi
+	echo "$2 $a" > $R/uplink
 	gen_npf "$2" "$a" && npfctl reload $R/npf.conf >/dev/null && npfctl start >/dev/null &&
 	    $D/sched now
 	echo "$3" > $R/dns.fwd
@@ -364,7 +370,7 @@ start_port_uplink() {
 	ifconfig rtsw0 inet $LANIP delete 2>/dev/null
 	sysctl -qw hw.rtsw0.wanport=$UPLINK_PORT || { log "no WAN port support"; return; }
 	ifconfig rtsw1 up
-	dhcpcd -q -w -t 40 rtsw1 >/dev/null 2>&1
+	dhcpcd -q -L -w -t 40 rtsw1 >/dev/null 2>&1
 	ifconfig bridge0 create
 	brconfig bridge0 add rtsw0 up
 	if [ "$AP_ENABLE" = 1 ] && [ -s $D/ap.psk ]; then
@@ -390,7 +396,7 @@ start_wifi_uplink() {
 		ifconfig rtwe0 mode 11g up
 	fi
 	gen_wpa && wpa_supplicant -B -q -D bsd -i $sta -c $R/wpa_supplicant.conf
-	dhcpcd -q -w -t 40 $sta >/dev/null 2>&1	# address first: NAT needs it
+	dhcpcd -q -L -w -t 40 $sta >/dev/null 2>&1	# address first: NAT needs it
 	ifconfig rtsw0 inet $LOCAL_NET.1/24 alias
 	locals=rtsw0 ap=
 	# USB adapter uplink: the built-in radio is free for the access point,
@@ -437,6 +443,16 @@ dhcp)	pkill -x dhcpd 2>/dev/null; sleep 1
 	[ -n "$i" ] && start_dhcpd "$i"
 	exit 0 ;;
 mqtt)	start_mqtt; exit 0 ;;
+nat)	# the uplink's address changed (DHCP): NAT to the new one
+	set -- $(cat $R/uplink 2>/dev/null)
+	[ -n "$1" ] || exit 0
+	a=$(uplink_addr $1)
+	[ -n "$a" ] && [ "$a" != "$2" ] || exit 0
+	DHCP_NETS=$(cat $R/dhcp.nets 2>/dev/null || echo $LOCAL_NET)
+	echo "$1 $a" > $R/uplink
+	gen_npf $1 $a && npfctl reload $R/npf.conf >/dev/null && $D/sched now
+	log "internet address now $a: NAT updated"
+	exit 0 ;;
 names)	# new DHCP names: add them to the running DNS server
 	if gen_localnames; then
 		sed -n 's/^local-data: "\(.*\)"$/\1/p' $R/local.conf |
