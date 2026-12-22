@@ -1,5 +1,41 @@
 # Status and open problems
 
+## Current state (December 2026)
+
+NetBSD boots from the router's flash and runs the whole home-router
+firmware from a USB stick (see the README for the feature list).
+
+- **Kernel**: branch `h108n-rtwu` of the fork, built by `kernel.yml`,
+  without `DIAGNOSTIC`. Its checks cost CPU on every packet: removing them
+  took the phone's download from 8.8 to 12.3 Mbit/s.
+- **USB Wi-Fi Rx stalls**: under heavy download the RTL8822BU can stop
+  completing Rx transfers for good. No frames, no beacons and no USB
+  error come back, and `ifconfig rtwu0 down up` cures it. The driver's
+  watchdog now counts completed Rx transfers and, after 6 s without one,
+  initialises the chip again from its own USB task (`vmstat -e`:
+  "rx stall resets"). `sched` does `down/up` after a quiet minute as a
+  second line.
+- **Per-device traffic**: `h108nstat` keeps one `bpf` listener per LAN
+  interface. It copies only the Ethernet and IPv4 headers and counts only
+  addresses in the interfaces' own networks. It writes `/tmp/h108n/stats`
+  every 2 s, which the dashboard, the map and the Devices page read.
+- **Web server**: `webui2` from the stick replaces the memory disk's
+  `webui` on port 80. It is the same code plus streaming uploads
+  (`POST /upload`, about 1 MB/s to the stick, versus 9 KB chunks before).
+- **Profiling**: `machdep.prof=1` samples the interrupted PC at every clock
+  tick into a 4096-entry ring (41 s); `sysctl -xx machdep.profbuf` reads
+  it, and `netbsd.nm` from CI symbolizes it. During a download the CPU is
+  ~97 % in interrupt and network code, spread thin: `npf` ~10 %, `memcpy`
+  8 %, spl changes ~7 %, `bpf` 4 %, `bus_dmamap_sync` 3.6 %. The Rx copy
+  in `rtwu` is cheap, because the USB buffers are cached. Log while
+  profiling with shell builtins only: on this CPU every `fork` costs about
+  0.1 s and distorts the test.
+- **Process names**: on this system `pgrep -x` does not match a program
+  started by its full path; scripts use `pgrep -f sbin/NAME`.
+- **Power**: a powered USB hub feeds the router back through its USB
+  port, so a power cycle needs both cables out.
+
+
 ## What has been seen working on the device
 
 - The kernel boots, identifies the CPU, calibrates its delay loop and takes
